@@ -3,6 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, BookOpen, Target, ChevronRight, Clock, Search } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { useAppStore } from '../App.jsx';
+import { DEVOPS_LOOP_PATHS } from '../data/devopsQuestsP1.js';
+import { getCourseProgress, getCourseResourceMap, getQuestQuizProgress } from '../lib/courseProgress.js';
 
 function getDifficulty(xp) {
   if (xp < 150) return { label: 'Beginner',     color: '#10b981' };
@@ -15,6 +17,10 @@ function getTime(xp) {
   if (xp < 200) return '10 min';
   if (xp < 250) return '12 min';
   return '14 min';
+}
+
+function isQuestCompleted(quest, completedMap) {
+  return getQuestQuizProgress(quest, completedMap).complete;
 }
 
 function cleanDisplayTitle(value, fallback = '') {
@@ -36,6 +42,12 @@ function normalizeSearchText(value) {
 
 function getQuestSymbol(title, index) {
   const text = cleanDisplayTitle(title, '').toLowerCase();
+  if (/loop|devops/.test(text)) return '🔄';
+  if (/pull request|code review|control/.test(text)) return '🗂️';
+  if (/build|pipeline|codestation/.test(text)) return '🏗️';
+  if (/deploy|release/.test(text)) return '🚀';
+  if (/test|measure|insight/.test(text)) return '🧪';
+  if (/plan|workitem|lifecycle/.test(text)) return '📋';
   if (/security|identity|access|iam|policy/.test(text)) return '🛡️';
   if (/billing|cost|pricing|budget/.test(text)) return '💰';
   if (/region|network|vpc|dns|edge|route/.test(text)) return '🌐';
@@ -47,11 +59,14 @@ function getQuestSymbol(title, index) {
   return ['☁️', '🚀', '🧠', '🧭', '🛰️', '🔧'][index % 6];
 }
 
-function QuestCard({ quest, index, slug, navigate, accent, isLight }) {
+function QuestCard({ quest, index, slug, navigate, accent, isLight, progress }) {
   const diff = getDifficulty(quest.xp);
   const time = getTime(quest.xp);
   const questTitle = cleanDisplayTitle(quest.title, `Quest ${index + 1}`);
   const questSymbol = getQuestSymbol(questTitle, index);
+  const questionCount = Array.isArray(quest.quizQuestions) && quest.quizQuestions.length
+    ? quest.quizQuestions.length
+    : 1;
   return (
     <div className="glass-card rounded-2xl overflow-hidden flex flex-col border transition-all group hover:-translate-y-0.5"
       style={{ background: isLight ? 'rgba(255,255,255,0.94)' : 'rgba(10,18,34,0.78)', borderColor: isLight ? 'rgba(100,116,139,0.18)' : 'rgba(255,255,255,0.08)', boxShadow: isLight ? '0 8px 22px rgba(15,23,42,0.05)' : '0 10px 24px rgba(2,6,23,0.18)' }}>
@@ -82,8 +97,12 @@ function QuestCard({ quest, index, slug, navigate, accent, isLight }) {
           <span className={`flex items-center gap-1 text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
             <Clock size={10} /> {time}
           </span>
+          <span className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
+            {questionCount} {questionCount === 1 ? 'question' : 'questions'}
+          </span>
           <span className="text-[10px] font-bold ml-auto" style={{ color: accent }}>⚡ {quest.xp} XP</span>
         </div>
+        <p className="mt-3 text-xs" style={{ color: accent }}>{progress.percentage}% complete · {progress.correctQuestions}/{progress.totalQuestions} quiz answers correct</p>
       </div>
 
       <div className="flex border-t" style={{ borderColor: isLight ? 'rgba(100,116,139,0.12)' : 'rgba(255,255,255,0.06)' }}>
@@ -170,17 +189,41 @@ export default function CourseQuestsPage() {
     ...(unassigned.length > 0 ? [{ module: null, quests: unassigned }] : []),
   ];
 
-  // DB course ordering is global, so keep its quest list flat after reorders.
+  const hasDevOpsPaths = slug === 'devops-loop' && quests.some(q => q.pathId);
+  const devopsPathGroups = hasDevOpsPaths
+    ? DEVOPS_LOOP_PATHS
+        .map(path => ({
+          module: { id: path.id, title: path.title, description: path.description, icon: path.icon, color: path.color },
+          quests: quests.filter(q => q.pathId === path.id),
+        }))
+        .filter(group => group.quests.length > 0)
+    : [];
+  if (hasDevOpsPaths) {
+    const knownPathIds = new Set(DEVOPS_LOOP_PATHS.map(path => path.id));
+    const unassignedPathQuests = quests.filter(q => !knownPathIds.has(q.pathId));
+    if (unassignedPathQuests.length > 0) {
+      devopsPathGroups.push({
+        module: { title: 'Other Quests', icon: course.emoji || '🎯', color: accent },
+        quests: unassignedPathQuests,
+      });
+    }
+  }
+
+  // Keep DevOps quests grouped by their learning path; other courses retain their configured grouping.
   const useFlat = slug !== 'ai-quest' || grouped.length === 0;
-  const flatGroups = useFlat
-    ? [{ module: { title: `${course.title} Quests`, icon: course.emoji || '🎯', color: accent }, quests }]
-    : allGroups;
-  const completedTotal = quests.filter(q => completedMap[q.id]).length;
+  const flatGroups = hasDevOpsPaths
+    ? devopsPathGroups
+    : useFlat
+      ? [{ module: { title: `${course.title} Quests`, icon: course.emoji || '🎯', color: accent }, quests }]
+      : allGroups;
+  const completedTotal = quests.filter(q => isQuestCompleted(q, completedMap)).length;
+  const resourcesByQuest = getCourseResourceMap(course, quests);
+  const progress = getCourseProgress(course, quests, completedMap, resourcesByQuest);
   const searchText = normalizeSearchText(search);
   const filteredGroups = searchText
     ? flatGroups
         .map(group => {
-          const moduleText = normalizeSearchText([group.module?.title, group.module?.weekTitle].filter(Boolean).join(' '));
+          const moduleText = normalizeSearchText([group.module?.title, group.module?.description, group.module?.weekTitle].filter(Boolean).join(' '));
           const matchingQuests = group.quests.filter(q => {
             const questText = normalizeSearchText([q.title, q.scenario, q.explanation].filter(Boolean).join(' '));
             return moduleText.includes(searchText) || questText.includes(searchText);
@@ -231,7 +274,7 @@ export default function CourseQuestsPage() {
         </h1>
         <p className={`text-sm ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>
           {quests.length > 0
-            ? `${completedTotal}/${quests.length} quests completed across ${flatGroups.length} ${flatGroups.length === 1 ? 'path' : 'learning paths'}`
+            ? `${progress.percentage}% course complete · ${completedTotal}/${quests.length} quizzes complete across ${flatGroups.length} ${flatGroups.length === 1 ? 'path' : 'learning paths'}`
             : 'No quests available yet for this course.'}
         </p>
       </div>
@@ -276,8 +319,9 @@ export default function CourseQuestsPage() {
         ) : filteredGroups.map((group, gi) => {
           const mod = group.module;
           const offset = questIndexOffset(gi);
-          const completedCount = group.quests.filter(q => completedMap[q.id]).length;
+          const completedCount = group.quests.filter(q => isQuestCompleted(q, completedMap)).length;
           const total = group.quests.length;
+          const groupProgress = getCourseProgress(course, group.quests, completedMap, resourcesByQuest);
 
           return (
             <div key={gi}>
@@ -291,16 +335,19 @@ export default function CourseQuestsPage() {
                   <h2 className={`font-orbitron text-base font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>
                     {cleanDisplayTitle(mod?.title, 'General Quests')}
                   </h2>
+                  {mod?.description && (
+                    <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>{mod.description}</p>
+                  )}
                   {mod?.weekTitle && (
                     <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>{cleanDisplayTitle(mod.weekTitle, mod.weekTitle)}</p>
                   )}
                 </div>
                 {/* Progress */}
                 <div className="flex items-center gap-3 flex-shrink-0">
-                  <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>{completedCount}/{total}</span>
+                  <span className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-600'}`} title={`${completedCount}/${total} quizzes complete`}>{groupProgress.percentage}%</span>
                   <div className="w-20 h-1.5 rounded-full" style={{ background: isLight ? 'rgba(148,163,184,0.22)' : 'rgba(255,255,255,0.08)' }}>
                     <div className="h-full rounded-full transition-all"
-                      style={{ width: total > 0 ? `${(completedCount / total) * 100}%` : '0%', background: mod?.color || accent }} />
+                      style={{ width: `${groupProgress.percentage}%`, background: mod?.color || accent }} />
                   </div>
                 </div>
               </div>
@@ -309,7 +356,8 @@ export default function CourseQuestsPage() {
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 {group.quests.map((q, qi) => (
                   <QuestCard key={q.id} quest={q} index={offset + qi} slug={slug}
-                    navigate={navigate} accent={mod?.color || accent} isLight={isLight} />
+                    navigate={navigate} accent={mod?.color || accent} isLight={isLight}
+                    progress={getCourseProgress(course, [q], completedMap, resourcesByQuest)} />
                 ))}
               </div>
             </div>

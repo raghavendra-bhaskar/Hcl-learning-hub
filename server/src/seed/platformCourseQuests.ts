@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { withDefaultQuestVideo } from '../lib/questResourceDefaults.js';
+
 type LegacyQuestion = {
   id?: string | number;
   scenario: string;
@@ -20,6 +23,7 @@ type LegacyQuest = {
 
 type SeedQuest = {
   title: string;
+  pathId?: string;
   scenario: string;
   optionA: string;
   optionB: string;
@@ -31,6 +35,16 @@ type SeedQuest = {
   order: number;
   learnTopics: Array<{ content: string; order: number; isSolutionRequest?: boolean }>;
   learnResources: Array<{ type: string; label: string; url: string; order: number }>;
+  quizQuestions: Array<{
+    scenario: string;
+    optionA: string;
+    optionB: string;
+    optionC: string;
+    optionD: string;
+    correct: string;
+    explanation: string;
+    xp: number;
+  }>;
 };
 
 function toCorrectLetter(index: number) {
@@ -80,7 +94,7 @@ function buildLearnPayload(
     });
   }
 
-  return { learnTopics, learnResources };
+  return { learnTopics, learnResources: withDefaultQuestVideo(learnResources) };
 }
 
 function transformQuestPack(
@@ -89,6 +103,7 @@ function transformQuestPack(
   videoLinks: Record<string, string>,
   moreVideos: Record<string, string>,
   startingOrder: number,
+  combineQuestions = false,
 ) {
   const seeded: SeedQuest[] = [];
   let order = startingOrder;
@@ -103,10 +118,9 @@ function transformQuestPack(
 
     const defaultXp = Math.max(10, Math.round((quest.xp || 30) / Math.max(quest.questions?.length || 1, 1)));
 
-    (quest.questions || []).forEach((question, idx) => {
+    const quizQuestions = (quest.questions || []).map((question) => {
       const options = Array.isArray(question.options) ? question.options : [];
-      seeded.push({
-        title: `${quest.title} — Q${idx + 1}`,
+      return {
         scenario: normalizeQuestionScenario(question),
         optionA: options[0] || '',
         optionB: options[1] || '',
@@ -115,9 +129,34 @@ function transformQuestPack(
         correct: toCorrectLetter(question.correct),
         explanation: question.explanation || '',
         xp: Number(question.xpReward || defaultXp || 10),
+      };
+    });
+
+    if (combineQuestions) {
+      const firstQuestion = quizQuestions[0];
+      if (!firstQuestion) return;
+      seeded.push({
+        title: quest.title,
+        pathId: quest.pathId,
+        ...firstQuestion,
+        xp: quizQuestions.reduce((total, question) => total + question.xp, 0),
         order: order++,
         learnTopics: learnData.learnTopics,
         learnResources: learnData.learnResources,
+        quizQuestions,
+      });
+      return;
+    }
+
+    quizQuestions.forEach((question, index) => {
+      seeded.push({
+        title: `${quest.title} — Q${index + 1}`,
+        pathId: quest.pathId,
+        ...question,
+        order: order++,
+        learnTopics: learnData.learnTopics,
+        learnResources: learnData.learnResources,
+        quizQuestions: [question],
       });
     });
   });
@@ -126,12 +165,14 @@ function transformQuestPack(
 }
 
 export async function getPlatformCourseQuests() {
-  const aiIndexModule = await import(new URL('../../data/index.js', import.meta.url).href);
-  const aiSolutionModule = await import(new URL('../../data/solutionCenter.js', import.meta.url).href);
-  const devopsIndexModule = await import(new URL('../../data/devopsIndex.js', import.meta.url).href);
-  const devopsP1Module = await import(new URL('../../data/devopsQuestsP1.js', import.meta.url).href);
-  const devopsP2Module = await import(new URL('../../data/devopsQuestsP2.js', import.meta.url).href);
-  const devopsSolutionModule = await import(new URL('../../data/devopsSolutionCenter.js', import.meta.url).href);
+  const dataPath = existsSync(new URL('../../data/index.js', import.meta.url)) ? '../../data' : '../../../src/data';
+  const importData = (fileName: string) => import(new URL(`${dataPath}/${fileName}`, import.meta.url).href);
+  const aiIndexModule = await importData('index.js');
+  const aiSolutionModule = await importData('solutionCenter.js');
+  const devopsIndexModule = await importData('devopsIndex.js');
+  const devopsP1Module = await importData('devopsQuestsP1.js');
+  const devopsP2Module = await importData('devopsQuestsP2.js');
+  const devopsSolutionModule = await importData('devopsSolutionCenter.js');
 
   const aiQuests = ((aiIndexModule as any).QUESTS || []) as LegacyQuest[];
   const aiSolutionCenter = ((aiSolutionModule as any).SOLUTION_CENTER || {}) as Record<string, any>;
@@ -148,6 +189,6 @@ export async function getPlatformCourseQuests() {
 
   return {
     'ai-quest': transformQuestPack(aiQuests, aiSolutionCenter, aiVideoLinks, aiMoreVideos, 0),
-    'devops-loop': transformQuestPack(devopsQuests, devopsSolutionCenter, devopsVideoLinks, devopsMoreVideos, 0),
+    'devops-loop': transformQuestPack(devopsQuests, devopsSolutionCenter, devopsVideoLinks, devopsMoreVideos, 0, true),
   } as Record<string, SeedQuest[]>;
 }

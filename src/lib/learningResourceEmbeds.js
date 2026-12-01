@@ -1,27 +1,3 @@
-const PLAYABLE_VIDEO_FALLBACKS = {
-  'DevOps Loop Overview': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'TeamSpace Setup': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'Value Stream Map': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'DevOps Plan Intro': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'Workitem Lifecycle': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'State Transitions': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'Plan API Integration': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'Gitea Source Control': 'https://www.youtube.com/watch?v=For9VtrQx58',
-  'Pull Request Workflow': 'https://www.youtube.com/watch?v=For9VtrQx58',
-  'DevOps Traceability': 'https://www.youtube.com/watch?v=dIfBc2nbq3Y',
-  'CI Build Pipeline': 'https://www.youtube.com/watch?v=1er2cjUq1UI',
-  'Build Agent Config': 'https://www.youtube.com/watch?v=1er2cjUq1UI',
-  'Build Templates': 'https://www.youtube.com/watch?v=1er2cjUq1UI',
-  'CodeStation Artifacts': 'https://www.youtube.com/watch?v=1er2cjUq1UI',
-  'UrbanCode Deploy': 'https://www.youtube.com/watch?v=BxRB8v2-LEI',
-  'Deploy Snapshots': 'https://www.youtube.com/watch?v=BxRB8v2-LEI',
-  'Test Hub Recording': 'https://www.youtube.com/watch?v=nu_Fg-5YPJA',
-  'DORA Metrics': 'https://www.youtube.com/watch?v=DgpsX5yLXQw',
-  'Kubernetes StorageClass': 'https://www.youtube.com/watch?v=0swOh5C3OVM',
-  'Helm Install': 'https://www.youtube.com/watch?v=MWeUQOfc-_Y',
-  'Build Troubleshooting': 'https://www.youtube.com/watch?v=1er2cjUq1UI',
-};
-
 export function isYouTubeUrl(url) {
   return !!url && (url.includes('youtube.com') || url.includes('youtu.be'));
 }
@@ -63,10 +39,6 @@ export function resolvePlayableUrl(resourceOrParts) {
     : (resourceOrParts || {});
 
   const url = resource.url?.trim?.() || resource.url || '';
-  const label = resource.label?.trim?.() || resource.label || '';
-
-  if (!url) return '';
-  if (PLAYABLE_VIDEO_FALLBACKS[label]) return PLAYABLE_VIDEO_FALLBACKS[label];
   return url;
 }
 
@@ -131,4 +103,16 @@ export function validateEmbeddableVideoResource(resource) {
   }
 
   return { valid: false, message: 'This resource is not a supported playable video URL.' };
+}
+
+export function validateQuestResourceChanges(resources, originalResources = []) {
+  for (const resource of resources) {
+    const validation = validateEmbeddableVideoResource(resource);
+    if (validation.valid) continue;
+    const original = Number.isInteger(resource._originalIndex)
+      ? originalResources[resource._originalIndex] : null;
+    if (original && resource.type === original.type && String(resource.url || '').trim() === String(original.url || '').trim()) continue;
+    return { valid: false, message: `${resource.label || 'A video resource'}: ${validation.message}` };
+  }
+  return { valid: true, message: '' };
 }

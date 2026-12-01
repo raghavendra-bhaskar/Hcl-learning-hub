@@ -1,8 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { getLevelInfo } from '../data/index.js';
 import { getLevelInfo as getCourseLevelInfo, getNextLevel as getCourseNextLevel } from '../lib/courseLevels.js';
+import { completeQuestionProgress, getQuestQuestions, mergeQuestProgress, migrateSessionLearningProgress } from '../lib/courseProgress.js';
+import { DEVOPS_QUESTS } from '../data/devopsIndex.js';
 
 const STORAGE_KEY = 'ai-quest-progress';
+const PROGRESS_FIELDS = ['completedQuests', 'devopsCompletedQuests', 'courseCompletedQuests', 'totalXP', 'devopsTotalXP', 'earnedBadges'];
+const LEGACY_DEVOPS_QUEST_IDS = new Set(DEVOPS_QUESTS.map(quest => quest.id));
 
 const defaultState = {
   playerName: '',
@@ -14,6 +18,7 @@ const defaultState = {
   earnedBadges: [],
   devopsCompletedQuests: {},
   courseCompletedQuests: {},
+  progressOwner: '',
   devopsTotalXP: 0,
   dbCourses: [],        // not persisted — loaded fresh each session
   teamMembers: [
@@ -42,6 +47,8 @@ const saveState = (state) => {
 
 export const useStore = () => {
   const [state, setState] = useState(loadState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   useEffect(() => {
     saveState(state);
@@ -111,12 +118,97 @@ export const useStore = () => {
           [courseSlug]: {
             ...courseState,
             [questId]: {
+              ...existing,
               score,
               xpEarned,
+              totalQuestions: Number(meta.totalQuestions) || 1,
               completedAt: Date.now(),
               title: meta.title || '',
             },
           },
+        },
+      };
+    });
+  }, []);
+
+  const prepareProgress = useCallback((owner) => {
+    const previous = stateRef.current;
+    const switchingAccount = previous.progressOwner && previous.progressOwner !== owner;
+    let restored = null;
+    if (switchingAccount) {
+      localStorage.setItem(`${STORAGE_KEY}:${previous.progressOwner}`, JSON.stringify(
+        Object.fromEntries(PROGRESS_FIELDS.map(key => [key, previous[key]])),
+      ));
+      restored = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:${owner}`) || 'null');
+    }
+    const legacy = previous.progressOwner ? {} : migrateSessionLearningProgress(localStorage, owner);
+    setState(s => {
+      if (s.progressOwner && s.progressOwner !== owner) {
+        return { ...s, progressOwner: owner, ...Object.fromEntries(PROGRESS_FIELDS.map(key => [key, restored?.[key] ?? defaultState[key]])) };
+      }
+      const courseCompletedQuests = { ...s.courseCompletedQuests };
+      for (const [slug, quests] of Object.entries(legacy)) {
+        const courseState = { ...courseCompletedQuests[slug] };
+        for (const [questId, progress] of Object.entries(quests)) {
+          courseState[questId] = mergeQuestProgress(progress, courseState[questId]);
+        }
+        courseCompletedQuests[slug] = courseState;
+      }
+      return { ...s, progressOwner: owner, courseCompletedQuests };
+    });
+  }, []);
+
+  const mergeServerProgress = useCallback((entries) => {
+    setState(s => {
+      const next = { ...s, completedQuests: { ...s.completedQuests }, devopsCompletedQuests: { ...s.devopsCompletedQuests }, courseCompletedQuests: { ...s.courseCompletedQuests } };
+      for (const entry of entries) {
+        const { module: slug, questId } = entry;
+        const target = slug === 'ai-quest' ? next.completedQuests
+          : slug === 'devops-loop' && LEGACY_DEVOPS_QUEST_IDS.has(questId) ? next.devopsCompletedQuests
+          : (next.courseCompletedQuests[slug] = { ...next.courseCompletedQuests[slug] });
+        const merged = mergeQuestProgress(target[questId], { ...entry, completedAt: new Date(entry.completedAt).getTime() });
+        const xpDiff = merged.xpEarned - (target[questId]?.xpEarned || 0);
+        if (target === next.devopsCompletedQuests) next.devopsTotalXP += xpDiff;
+        else next.totalXP += xpDiff;
+        target[questId] = merged;
+      }
+      return next;
+    });
+  }, []);
+
+  const completeCourseResource = useCallback((courseSlug, quest, resourceKey) => {
+    setState(s => {
+      const courseState = s.courseCompletedQuests[courseSlug] || {};
+      const existing = courseState[quest.id];
+      if (existing?.completedResources?.includes(resourceKey)) return s;
+      return {
+        ...s,
+        courseCompletedQuests: {
+          ...s.courseCompletedQuests,
+          [courseSlug]: {
+            ...courseState,
+            [quest.id]: mergeQuestProgress(existing, {
+              completedResources: [resourceKey], title: quest.title,
+              totalQuestions: getQuestQuestions(quest).length || 1, completedAt: Date.now(),
+            }),
+          },
+        },
+      };
+    });
+  }, []);
+
+  const completeCourseQuestion = useCallback((courseSlug, quest, questionIndex) => {
+    setState(s => {
+      const courseState = s.courseCompletedQuests[courseSlug] || {};
+      const progress = completeQuestionProgress(quest, courseState, questionIndex);
+      if (!progress) return s;
+      const existing = courseState[quest.id];
+      return {
+        ...s,
+        totalXP: s.totalXP + Math.max(0, progress.xpEarned - (existing?.xpEarned || 0)),
+        courseCompletedQuests: {
+          ...s.courseCompletedQuests,
+          [courseSlug]: { ...courseState, [quest.id]: progress },
         },
       };
     });
@@ -140,8 +232,8 @@ export const useStore = () => {
   const getCourseXP = useCallback((courseSlug) => {
     if (!courseSlug) return 0;
     if (courseSlug === 'ai-quest') return Object.values(state.completedQuests || {}).reduce((sum, item) => sum + Number(item?.xpEarned || 0), 0);
-    if (courseSlug === 'devops-loop') return state.devopsTotalXP;
-    return Object.values(state.courseCompletedQuests?.[courseSlug] || {}).reduce((sum, item) => sum + Number(item?.xpEarned || 0), 0);
+    const courseXP = Object.values(state.courseCompletedQuests?.[courseSlug] || {}).reduce((sum, item) => sum + Number(item?.xpEarned || 0), 0);
+    return courseXP + (courseSlug === 'devops-loop' ? state.devopsTotalXP : 0);
   }, [state.completedQuests, state.courseCompletedQuests, state.devopsTotalXP]);
   const getCourseLevel = useCallback((course, xpOverride) => {
     const courseSlug = typeof course === 'string' ? course : course?.slug;
@@ -161,5 +253,5 @@ export const useStore = () => {
       : null,
   ].filter(Boolean).sort((a, b) => b.xp - a.xp);
 
-  return { ...state, levelInfo, leaderboard, getCourseXP, getCourseLevel, getCourseNextLevelInfo, aiQuestXP, setPlayerName, setAvatar, markTutorialShown, completeQuest, completeDevOpsQuest, completeCourseQuest, resetProgress, setDbCourses, setTheme };
+  return { ...state, levelInfo, leaderboard, getCourseXP, getCourseLevel, getCourseNextLevelInfo, aiQuestXP, setPlayerName, setAvatar, markTutorialShown, completeQuest, completeDevOpsQuest, completeCourseQuest, completeCourseResource, completeCourseQuestion, prepareProgress, mergeServerProgress, resetProgress, setDbCourses, setTheme };
 };

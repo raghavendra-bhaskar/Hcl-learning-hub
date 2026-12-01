@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { signLocalUserToken, upsertUserFromOkta } from '../middleware/auth.js';
 import { prisma } from '../lib/prisma.js';
+import { fetchOktaDirectoryUser, getOktaProfileName } from '../lib/oktaProfiles.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OIDC_CONFIG_PATH = join(__dirname, '../../data/oidc-config.json');
@@ -60,7 +61,7 @@ authRouter.post('/okta/callback', async (req, res) => {
 
     // Verify ID token signature and issuer
     const jwks = createRemoteJWKSet(new URL(cfg.jwksUri as string));
-    const { payload } = await jwtVerify(rawIdToken, jwks, { issuer: cfg.issuer as string });
+    const { payload } = await jwtVerify(rawIdToken, jwks, { issuer: cfg.issuer as string, audience: cfg.clientId as string });
 
     // Okta puts custom profile attributes (managerId, manager, department, etc.) ONLY in the
     // userinfo endpoint — NOT in the ID token. Fetch userinfo and merge so upsertUserFromOkta
@@ -77,8 +78,9 @@ authRouter.post('/okta/callback', async (req, res) => {
         });
         if (uiRes.ok) {
           const userinfo = await uiRes.json() as Record<string, unknown>;
+          if (userinfo.sub !== payload.sub) throw new Error('Okta userinfo subject does not match the ID token');
           // userinfo wins for custom claims; ID token wins for standard JWT fields
-          mergedClaims = { ...mergedClaims, ...userinfo };
+          mergedClaims = { ...mergedClaims, ...userinfo, sub: payload.sub };
           console.log('[auth] userinfo claims for', userinfo['email'], ':', JSON.stringify(userinfo, null, 2));
           console.log('[auth] manager =', userinfo['manager'], '| managerId =', userinfo['managerId'],
             '| managerEmail =', userinfo['managerEmail'], '| manager_email =', userinfo['manager_email']);
@@ -110,6 +112,7 @@ authRouter.post('/okta/callback', async (req, res) => {
             const mgrEmail = (mgrData.profile?.email || mgrData.profile?.login || '').toLowerCase();
             if (mgrEmail) {
               mergedClaims['manager'] = mgrEmail;
+              mergedClaims['managerName'] = getOktaProfileName(mgrData.profile || {});
               console.log('[auth] manager from Okta Management API:', mgrEmail);
             } else {
               console.log('[auth] Okta Management API: manager found but no email in profile');
@@ -126,7 +129,24 @@ authRouter.post('/okta/callback', async (req, res) => {
     }
 
     // Upsert user with manager claim extraction, group-based role assignment, and UserManager sync
-    const user = await upsertUserFromOkta(mergedClaims);
+    const directory = cfg.oktaApiToken && cfg.issuer
+      ? { issuer: String(cfg.issuer), apiToken: String(cfg.oktaApiToken) }
+      : undefined;
+    if (!getOktaProfileName(mergedClaims) && directory && typeof mergedClaims.sub === 'string') {
+      let profile;
+      try {
+        profile = await fetchOktaDirectoryUser(directory, mergedClaims.sub);
+      } catch (error) {
+        console.warn('[auth] user directory name lookup failed; retaining the available token profile:', error);
+      }
+      if (profile) {
+        if (profile.id !== mergedClaims.sub) throw new Error('Okta directory subject does not match the ID token');
+        mergedClaims.given_name = profile.profile.firstName;
+        mergedClaims.family_name = profile.profile.lastName;
+        mergedClaims.name = getOktaProfileName(profile.profile);
+      }
+    }
+    const user = await upsertUserFromOkta(mergedClaims, directory);
 
     // Issue our own short-lived JWT (same format as local login)
     const token = await signLocalUserToken({

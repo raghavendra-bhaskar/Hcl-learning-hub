@@ -7,12 +7,13 @@ import { useAppStore } from '../App.jsx';
 import LearnerTracker from './LearnerTracker.jsx';
 import AIProviderTab from '../components/AIProviderTab.jsx';
 
-const ROLE_LABELS = { ADMIN: 'Administrator', MANAGER: 'Manager', USER: 'Learner' };
-const ROLE_ORDER  = ['USER', 'MANAGER', 'ADMIN'];
+const ROLE_LABELS = { ADMIN: 'Administrator', MANAGER: 'Manager', MODERATOR: 'Course Moderator', USER: 'Learner' };
+const ROLE_ORDER  = ['USER', 'MODERATOR', 'MANAGER', 'ADMIN'];
 
 const ROLE_BADGE = {
   ADMIN:   { bg: 'rgba(239,68,68,0.15)',  border: 'rgba(239,68,68,0.4)',   text: '#f87171' },
   MANAGER: { bg: 'rgba(251,191,36,0.12)', border: 'rgba(251,191,36,0.35)', text: '#fbbf24' },
+  MODERATOR: { bg: 'rgba(167,139,250,0.12)', border: 'rgba(167,139,250,0.35)', text: '#a78bfa' },
   USER:    { bg: 'rgba(6,182,212,0.12)',  border: 'rgba(6,182,212,0.3)',   text: '#67e8f9' },
 };
 
@@ -290,6 +291,7 @@ function OktaUsersTab() {
   const { theme } = useAppStore();
   const isLight = theme === 'light';
   const [users, setUsers]     = useState([]);
+  const [appRoles, setAppRoles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
   const [search, setSearch]   = useState('');
@@ -297,6 +299,10 @@ function OktaUsersTab() {
   const [syncing, setSyncing]   = useState(false);
   const [syncResult, setSyncResult] = useState(null);
   const [transferringOkta, setTransferringOkta] = useState(false);
+
+  useEffect(() => {
+    api.get('/admin/roles').then(setAppRoles).catch(err => setError(err?.message || 'Failed to load app roles'));
+  }, []);
 
   const fetchUsers = useCallback(async () => {
     setLoading(true); setError('');
@@ -360,13 +366,13 @@ function OktaUsersTab() {
     const ms = !search || u.name?.toLowerCase().includes(search.toLowerCase()) || u.email?.toLowerCase().includes(search.toLowerCase());
     return ms && (filterRole === 'ALL' || u.role === filterRole);
   });
-  const counts = { ADMIN: 0, MANAGER: 0, USER: 0 };
+  const counts = { ADMIN: 0, MANAGER: 0, MODERATOR: 0, USER: 0 };
   users.forEach(u => { if (counts[u.role] !== undefined) counts[u.role]++; });
 
   return (
     <>
-      <div className="grid grid-cols-3 gap-4 mb-6">
-        {[['Learners','USER','#67e8f9'],['Managers','MANAGER','#fbbf24'],['Admins','ADMIN','#f87171']].map(([label,role,color]) => (
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        {[['Learners','USER','#67e8f9'],['Moderators','MODERATOR','#a78bfa'],['Managers','MANAGER','#fbbf24'],['Admins','ADMIN','#f87171']].map(([label,role,color]) => (
           <button key={role} onClick={() => setFilterRole(p => p === role ? 'ALL' : role)}
             className="rounded-xl p-4 text-left hover:scale-[1.02] transition-all"
             style={{ background: filterRole===role ? `${color}22` : (isLight ? 'rgba(255,255,255,0.7)' : 'rgba(255,255,255,0.03)'), border: `1px solid ${filterRole===role ? color+'55' : (isLight ? 'rgba(100,116,139,0.18)' : 'rgba(255,255,255,0.06)')}`, boxShadow: isLight ? '0 1px 6px rgba(0,0,0,0.06)' : 'none' }}>
@@ -375,6 +381,16 @@ function OktaUsersTab() {
           </button>
         ))}
       </div>
+      <details className="rounded-xl p-4 mb-4 text-xs" style={getCardStyle(isLight)}>
+        <summary className="font-bold cursor-pointer">Learning Hub roles and Okta mapping</summary>
+        <p className="mt-3 text-slate-500">Use these exact names in the Okta groups or roles claim. Assign moderators to individual courses in the course editor.</p>
+        {appRoles.map(role => (
+          <div key={role.name} className="mt-3">
+            <p className={isLight ? 'text-slate-900 font-bold' : 'text-white font-bold'}>{role.label} <code className="font-normal text-cyan-600">{role.name}</code></p>
+            <p className="mt-1 text-slate-500">{role.description}</p>
+          </div>
+        ))}
+      </details>
       <div className="flex flex-col sm:flex-row gap-3 mb-4">
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by name or email…"
           className={`flex-1 rounded-xl px-4 py-2.5 text-sm placeholder-slate-500 focus:outline-none ${isLight ? 'text-slate-900' : 'text-white'}`}

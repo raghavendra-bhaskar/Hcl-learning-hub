@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { Prisma, User } from '@prisma/client';
 import { upsertUserFromOkta } from '../src/middleware/auth.js';
 import { prisma } from '../src/lib/prisma.js';
+import { getOktaProfileName, upsertOktaManager } from '../src/lib/oktaProfiles.js';
+import { getOktaRole } from '../src/lib/roles.js';
 
 function mockUsers(context: test.TestContext, methods: {
   findFirst: (args: Prisma.UserFindFirstArgs) => Promise<User | null>;
@@ -93,4 +95,97 @@ test('invalid identity claims and an email linked to another Okta subject cannot
     /already linked to a different Okta user/,
   );
   assert.equal(write.mock.callCount(), 0);
+});
+
+test('learner login resolves the existing manager directory profile and links its Okta source', async context => {
+  let manager = user();
+  mockUsers(context, {
+    findFirst: async args => {
+      const where = args.where?.email;
+      return typeof where === 'object' && where.equals === manager.email ? manager : null;
+    },
+    upsert: async args => {
+      if (args.where.id === manager.id) {
+        assert.equal(args.update.role, 'MANAGER');
+        manager = { ...manager, name: String(args.update.name), oktaSub: String(args.update.oktaSub) };
+        return manager;
+      }
+      assert.equal(args.create.managerId, manager.id);
+      return user({ id: 'learner-id', email: 'learner@example.com', role: 'USER', managerId: manager.id });
+    },
+  });
+  const original = prisma.userManager.upsert;
+  context.after(() => { prisma.userManager.upsert = original; });
+  Object.assign(prisma.userManager, { upsert: async () => ({ userId: 'learner-id', managerId: manager.id, assignedAt: new Date() }) });
+  const lookup = context.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://okta.example.invalid/api/v1/users/manager%40example.com');
+    return Response.json({
+      id: 'okta-manager-id',
+      profile: { email: manager.email, firstName: 'Leila', lastName: 'Ezeddin' },
+    });
+  });
+  await upsertUserFromOkta(
+    { email: 'learner@example.com', sub: 'okta-learner-id', manager: manager.email },
+    { issuer: 'https://okta.example.invalid/oauth2/default', apiToken: 'test-token' },
+  );
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(manager.name, 'Leila Ezeddin');
+  assert.equal(manager.oktaSub, 'okta-manager-id');
+  assert.equal(manager.id, 'manager-local-id');
+});
+
+test('directory manager sync handles displayName-only profiles without erasing names or admin access', async context => {
+  const manager = user({ role: 'ADMIN', name: 'Existing Manager', oktaSub: 'okta-manager-id' });
+  const updates: Prisma.UserUpdateInput[] = [];
+  mockUsers(context, {
+    findFirst: async () => manager,
+    upsert: async args => { updates.push(args.update); return manager; },
+  });
+  await upsertOktaManager({ id: manager.oktaSub, profile: { email: manager.email, displayName: 'Leila Ezeddin' } });
+  await upsertOktaManager({ id: manager.oktaSub, profile: { email: manager.email } });
+  assert.equal(updates[0].name, 'Leila Ezeddin');
+  assert.equal(updates[0].role, 'ADMIN');
+  assert.equal(updates[1].name, undefined);
+  assert.equal(getOktaProfileName({ name: manager.email }), '');
+  await assert.rejects(
+    upsertOktaManager({ id: 'other-okta-manager', profile: { email: manager.email } }),
+    /already linked to a different Okta user/,
+  );
+});
+
+test('directory failures retain the manager assignment and warn without blocking learner login', async context => {
+  const manager = user({ name: 'Existing Manager' });
+  mockUsers(context, { findFirst: async () => null, upsert: async args => {
+    if (args.where.email === manager.email) {
+      assert.equal(args.update.name, undefined);
+      return manager;
+    }
+    return user({ id: 'learner-id', managerId: manager.id });
+  } });
+  const original = prisma.userManager.upsert;
+  context.after(() => { prisma.userManager.upsert = original; });
+  Object.assign(prisma.userManager, { upsert: async () => ({ userId: 'learner-id', managerId: manager.id, assignedAt: new Date() }) });
+  context.mock.method(globalThis, 'fetch', async () => new Response('', { status: 403 }));
+  const warning = context.mock.method(console, 'warn', () => {});
+  const result = await upsertUserFromOkta(
+    { email: 'learner@example.com', sub: 'okta-learner-id', manager: manager.email },
+    { issuer: 'https://okta.example.invalid', apiToken: 'test-token' },
+  );
+  assert.equal(result.managerId, manager.id);
+  assert.ok(warning.mock.calls.some(call => String(call.arguments[0]).includes('directory profile lookup failed')));
+});
+
+test('Okta roles use exact app names and never promote unrelated admin/manager groups', async context => {
+  assert.equal(getOktaRole({ groups: ['hcl-learning-hub:learner'] }), 'USER');
+  assert.equal(getOktaRole({ roles: ['hcl-learning-hub:course-moderator'] }), 'MODERATOR');
+  assert.equal(getOktaRole({ groups: ['hcl-learning-hub:manager', 'hcl-learning-hub:course-moderator'] }), 'MANAGER');
+  assert.equal(getOktaRole({ roles: [' HCL-LEARNING-HUB:ADMIN '] }), 'ADMIN');
+  assert.equal(getOktaRole({ groups: ['other-app-admins', 'password-manager', null, 42] }), 'USER');
+  assert.equal(getOktaRole({ groups: ['admins'] }), 'ADMIN');
+  const record = user({ role: 'MANAGER' });
+  mockUsers(context, { findFirst: async () => record, upsert: async args => {
+    assert.equal(args.update.role, undefined);
+    return record;
+  } });
+  await upsertUserFromOkta({ email: record.email, sub: 'okta-manager-id', roles: ['hcl-learning-hub:course-moderator'] });
 });

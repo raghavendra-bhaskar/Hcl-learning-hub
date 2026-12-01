@@ -27,11 +27,23 @@ function cleanDisplayTitle(value, fallback = '') {
     .trim() || fallback;
 }
 
+function getQuizQuestions(quest) {
+  if (Array.isArray(quest?.quizQuestions) && quest.quizQuestions.length > 0) {
+    return quest.quizQuestions.map((question, index) => ({
+      ...question,
+      id: `${quest.id}:question-${index + 1}`,
+      title: quest.title,
+      xp: Number(question.xp) || 10,
+    }));
+  }
+  return quest ? [{ ...quest, id: quest.id, xp: Number(quest.xp) || 10 }] : [];
+}
+
 // Shared quiz page for database-backed course quests.
 export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
   const { slug, questId } = useParams();
   const navigate  = useNavigate();
-  const { theme, playerName, avatar, completeCourseQuest } = useAppStore();
+  const { theme, playerName, avatar, completeCourseQuestion } = useAppStore();
   const isLight = theme === 'light';
   const { speak, cancel, toggle, speaking, paused, rate, changeRate, supported } = useTTS();
 
@@ -43,12 +55,16 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
   const [selected, setSelected] = useState(null);
   const [submitted, setSubmitted] = useState(false);
   const [xpAwarded, setXpAwarded] = useState(0);
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [answers, setAnswers] = useState({});
   const [autoSpeak, setAutoSpeak] = useState(() => slug !== 'ai-quest');
 
   useEffect(() => {
     setSelected(null);
     setSubmitted(false);
     setXpAwarded(0);
+    setQuestionIndex(0);
+    setAnswers({});
     (async () => {
       setLoading(true);
       try {
@@ -65,13 +81,15 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
     })();
   }, [slug, questId]);
 
+  const quizQuestions = getQuizQuestions(quest);
+  const currentQuestion = quizQuestions[questionIndex] || quizQuestions[0];
   const speechText = quest
-    ? submitted ? String(quest.explanation || '')
+    ? submitted ? String(currentQuestion?.explanation || '')
       : [
           "Let's review the scenario.",
-          quest.scenario,
+          currentQuestion?.scenario,
           'Then select the correct option below.',
-          ...OPT_KEYS.map(letter => `Option ${letter}: ${quest[OPT_FIELDS[letter]] || ''}`),
+          ...OPT_KEYS.map(letter => `Option ${letter}: ${currentQuestion?.[OPT_FIELDS[letter]] || ''}`),
         ].filter(Boolean).join(' ')
     : '';
 
@@ -97,19 +115,23 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
   const accentBg  = { background: accent + '18', border: `1px solid ${accent}30`, color: accent };
   const accentBtn = { background: `linear-gradient(135deg, ${accent}, ${accent}cc)`, boxShadow: `0 8px 32px ${accent}40` };
 
-  const isCorrect   = submitted && selected === quest.correct;
-  const isWrong     = submitted && selected !== quest.correct;
+  const isCorrect   = submitted && selected === currentQuestion?.correct;
+  const isWrong     = submitted && selected !== currentQuestion?.correct;
   const questIndex  = allQuests.findIndex(q => q.id === questId);
   const displayQuestTitle = cleanDisplayTitle(quest.title, quest.title || `Quest ${questIndex + 1}`);
+  const scoreAfterCurrent = Object.values({ ...answers, [questionIndex]: selected })
+    .filter((answer, index) => answer === quizQuestions[index]?.correct).length;
+  const xpAfterCurrent = quizQuestions.reduce((total, question, index) =>
+    total + (({ ...answers, [questionIndex]: selected })[index] === question.correct ? question.xp : 0), 0);
 
   const handleSubmit = () => {
-    if (!selected) return;
+    if (!selected || !currentQuestion) return;
     setSubmitted(true);
-    if (selected === quest.correct) {
-      const earned = quest.xp || 10;
-      setXpAwarded(earned);
-      completeCourseQuest(slug, quest.id, 1, earned, { title: quest.title });
-    }
+    const nextAnswers = { ...answers, [questionIndex]: selected };
+    setAnswers(nextAnswers);
+    const earned = selected === currentQuestion.correct ? currentQuestion.xp : 0;
+    setXpAwarded(earned);
+    if (selected === currentQuestion.correct) completeCourseQuestion(slug, quest, questionIndex);
   };
 
   const optionStyle = (letter) => {
@@ -118,9 +140,9 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
         ? { background: accent + '22', border: `2px solid ${accent}`, color: isLight ? '#0f172a' : '#e2e8f0' }
         : { background: isLight ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.03)', border: isLight ? '2px solid rgba(100,116,139,0.16)' : '2px solid rgba(255,255,255,0.08)', color: isLight ? '#334155' : '#94a3b8' };
     }
-    if (letter === quest.correct)
+    if (letter === currentQuestion.correct)
       return { background: 'rgba(16,185,129,0.15)', border: '2px solid rgba(16,185,129,0.6)', color: isLight ? '#065f46' : '#6ee7b7' };
-    if (letter === selected && letter !== quest.correct)
+    if (letter === selected && letter !== currentQuestion.correct)
       return { background: 'rgba(239,68,68,0.12)', border: '2px solid rgba(239,68,68,0.5)', color: isLight ? '#991b1b' : '#fca5a5' };
     return { background: isLight ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.02)', border: isLight ? '2px solid rgba(100,116,139,0.14)' : '2px solid rgba(255,255,255,0.05)', color: isLight ? '#475569' : '#475569' };
   };
@@ -182,7 +204,7 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
       {/* Progress bar */}
       <div className="w-full h-1" style={{ background: isLight ? 'rgba(148,163,184,0.18)' : 'rgba(255,255,255,0.05)' }}>
         <div className="h-full transition-all duration-500"
-          style={{ width: `${((questIndex + 1) / allQuests.length) * 100}%`, background: `linear-gradient(90deg, ${accent}, ${accent}cc)` }} />
+          style={{ width: `${((questIndex + (questionIndex + 1) / Math.max(quizQuestions.length, 1)) / Math.max(allQuests.length, 1)) * 100}%`, background: `linear-gradient(90deg, ${accent}, ${accent}cc)` }} />
       </div>
 
       <div className="max-w-6xl mx-auto px-4 pt-10">
@@ -191,7 +213,7 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
           <div className="min-w-0">
             <div className="mb-2">
               <span className="text-[10px] font-bold uppercase tracking-widest" style={{ color: accent }}>
-                Quest {questIndex + 1} · {course.title}
+                Quest {questIndex + 1} · Question {questionIndex + 1} of {quizQuestions.length} · {course.title}
               </span>
             </div>
             <h1 className={`text-xl font-bold mb-8 ${isLight ? 'text-slate-900' : 'text-white'}`}>{displayQuestTitle}</h1>
@@ -201,7 +223,7 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
               <p className="text-sm font-bold uppercase tracking-widest mb-3" style={{ color: accent }}>
                 📋 Scenario
               </p>
-              <p className={`leading-relaxed ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>{quest.scenario}</p>
+              <p className={`leading-relaxed ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>{currentQuestion.scenario}</p>
             </div>
 
             <div className="space-y-3 mb-8">
@@ -218,9 +240,9 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
                       style={{ background: isLight ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.08)', color: isLight ? '#0f172a' : undefined }}>
                       {letter}
                     </span>
-                    <span className="flex-1 text-sm leading-relaxed">{quest[OPT_FIELDS[letter]]}</span>
-                    {submitted && letter === quest.correct && <Check size={18} className="text-emerald-400 flex-shrink-0" />}
-                    {submitted && letter === selected && letter !== quest.correct && <X size={18} className="text-red-400 flex-shrink-0" />}
+                    <span className="flex-1 text-sm leading-relaxed">{currentQuestion[OPT_FIELDS[letter]]}</span>
+                    {submitted && letter === currentQuestion.correct && <Check size={18} className="text-emerald-400 flex-shrink-0" />}
+                    {submitted && letter === selected && letter !== currentQuestion.correct && <X size={18} className="text-red-400 flex-shrink-0" />}
                   </div>
                 </button>
               ))}
@@ -240,17 +262,30 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
                       ? <><Check size={20} className="text-emerald-400" /><span className="font-bold text-emerald-400 text-lg">Correct!</span></>
                       : <><X size={20} className="text-red-400" /><span className="font-bold text-red-400 text-lg">Incorrect</span></>}
                     {isCorrect && <span className="ml-auto flex items-center gap-1.5 text-sm font-bold text-amber-400"><Zap size={14} /> +{xpAwarded} XP</span>}
-                    {isWrong && <span className={`ml-auto text-sm ${isLight ? 'text-slate-700' : 'text-slate-500'}`}>Correct: Option {quest.correct}</span>}
+                    {isWrong && <span className={`ml-auto text-sm ${isLight ? 'text-slate-700' : 'text-slate-500'}`}>Correct: Option {currentQuestion.correct}</span>}
                   </div>
                   <p className={`text-[11px] font-bold uppercase tracking-widest mb-1.5 ${isLight ? 'text-slate-700' : 'text-slate-500'}`}>Expert Explanation</p>
-                  <p className={`text-sm leading-relaxed ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>{quest.explanation}</p>
+                  <p className={`text-sm leading-relaxed ${isLight ? 'text-slate-800' : 'text-slate-300'}`}>{currentQuestion.explanation}</p>
                 </div>
                 {playerName && <div className="flex items-center gap-3 glass-card rounded-xl p-4">
                   {avatar && <AvatarDisplay avatar={avatar} size="sm" />}
-                  <p className={`flex-1 text-xs ${isLight ? 'text-slate-700' : 'text-slate-400'}`}>{isCorrect ? `Mission accomplished, ${playerName}! +${xpAwarded} XP added to your score.` : `Don't give up, ${playerName}! Review the explanation and try the next quest.`}</p>
+                  <p className={`flex-1 text-xs ${isLight ? 'text-slate-700' : 'text-slate-400'}`}>{questionIndex === quizQuestions.length - 1
+                    ? `${playerName}, you scored ${scoreAfterCurrent}/${quizQuestions.length} and earned ${xpAfterCurrent} XP.`
+                    : isCorrect ? `Good work, ${playerName}! +${xpAwarded} XP. Continue to the next question.` : `Review the explanation, ${playerName}, then continue to the next question.`}</p>
                 </div>}
-                <button onClick={() => navigate(`/c/${slug}/quests`)} className="w-full py-3.5 rounded-xl font-bold text-sm text-white" style={accentBtn}>
-                  <Trophy size={16} className="inline mr-2" />Return to Quests
+                <button onClick={() => {
+                  if (questionIndex < quizQuestions.length - 1) {
+                    setQuestionIndex(index => index + 1);
+                    setSelected(null);
+                    setSubmitted(false);
+                    setXpAwarded(0);
+                    return;
+                  }
+                  navigate(`/c/${slug}/quests`);
+                }} className="w-full py-3.5 rounded-xl font-bold text-sm text-white" style={accentBtn}>
+                  {questionIndex < quizQuestions.length - 1
+                    ? <>Next Question <ChevronRight size={16} className="inline ml-2" /></>
+                    : <><Trophy size={16} className="inline mr-2" />Return to Quests</>}
                 </button>
               </div>
             )}

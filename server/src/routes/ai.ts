@@ -1,8 +1,8 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { discoverModels, normalizeEndpoint, ollamaRequest } from '../lib/ollama.js';
-import { courseSources, getFallbackSources, retrieveSources, tutorSystemPrompt, type KnowledgeSource } from '../lib/aiKnowledge.js';
+import { discoverModels, getThinkingOption, inspectLocalChatModel, normalizeEndpoint, ollamaRequest } from '../lib/ollama.js';
+import { buildTutorContext, chunkSource, courseSources, retrievalQuestion, retrieveSources, tutorAnswer } from '../lib/aiKnowledge.js';
 import { AI_CONFIG_KEY, aiConfigSchema, getActiveAiIntegration, getTutorResponseOptions, isOllamaIntegration, normalizeAiConfig } from '../lib/aiProviderConfig.js';
 
 export const aiRouter = Router();
@@ -26,13 +26,13 @@ function validateConfig(config: unknown) {
   return aiConfigSchema.parse(normalized);
 }
 
-function getEnabledRuntime(config: Awaited<ReturnType<typeof readConfig>>) {
+async function getEnabledRuntime(config: Awaited<ReturnType<typeof readConfig>>) {
   const active = getActiveAiIntegration(config);
   if (!active?.enabled) return null;
   if (!isOllamaIntegration(active)) {
     throw new Error('The active AI Provider is saved for administration, but runtime chat currently supports only Ollama. Set an Ollama integration as active to enable AI Tutor.');
   }
-  return active;
+  return { ...active, localModel: await inspectLocalChatModel(active.endpoint, active.model) };
 }
 
 function ensureAiAdmin(req: any, res: any) {
@@ -51,6 +51,7 @@ function handle(handler: RequestHandler): RequestHandler {
   return (req, res, next) => {
     Promise.resolve(handler(req, res, next)).catch(error => {
       if (error instanceof z.ZodError) return res.status(400).json({ error: error.issues[0]?.message || 'Invalid AI request.' });
+      console.error('[ai] request failed:', error);
       const message = error instanceof Error ? error.message : '';
 
       const safeMessage = message.startsWith('Ollama ') || message.startsWith('The endpoint ')
@@ -74,6 +75,7 @@ aiRouter.get('/config', handle(async (req, res) => {
 aiRouter.put('/config', handle(async (req, res) => {
   if (!ensureAiAdmin(req, res)) return;
   const config = validateConfig(req.body);
+  await getEnabledRuntime(config);
   await prisma.setting.upsert({
     where: { key: AI_CONFIG_KEY },
     create: { key: AI_CONFIG_KEY, value: JSON.stringify(config) },
@@ -91,6 +93,12 @@ aiRouter.post('/models', handle(async (req, res) => {
   }
   const models = await discoverModels(input.endpoint);
   res.json({ models });
+}));
+
+aiRouter.post('/model-info', handle(async (req, res) => {
+  if (!ensureAiAdmin(req, res)) return;
+  const input = z.object({ endpoint: endpointSchema, model: z.string().trim().min(1).max(200) }).strict().parse(req.body);
+  res.json(await inspectLocalChatModel(input.endpoint, input.model));
 }));
 
 function moderatorSettingKey(slug: string) {
@@ -162,7 +170,7 @@ aiRouter.post('/course-outline', handle(async (req, res) => {
   if (!access) return;
 
   const config = await readConfig();
-  const runtime = getEnabledRuntime(config);
+  const runtime = await getEnabledRuntime(config);
   if (!runtime) { res.status(503).json({ error: 'AI is disabled. Configure the AI Provider first.' }); return; }
   const course = await prisma.course.findUnique({ where: { id: input.courseId }, select: { title: true, description: true } });
 
@@ -730,7 +738,7 @@ aiRouter.post('/course-builder', handle(async (req, res) => {
   const access = await ensureCourseAiAccess(req, res, input.courseId);
   if (!access) return;
   const config = await readConfig();
-  const runtime = getEnabledRuntime(config);
+  const runtime = await getEnabledRuntime(config);
 
   if (!runtime) { res.status(503).json({ error: 'AI is disabled. Configure the AI Provider first.' }); return; }
   const course = await prisma.course.findUnique({
@@ -878,12 +886,12 @@ aiRouter.get('/status', handle(async (_req, res) => {
   res.json({ enabled: Boolean(active?.enabled && isOllamaIntegration(active)), model: active?.enabled ? active?.model || null : null, provider: active?.provider || null });
 }));
 
-const messageSchema = z.object({ role: z.enum(['user', 'assistant']), content: z.string().trim().min(1).max(4000) }).strict();
+const messageSchema = z.object({ role: z.enum(['user', 'assistant']), content: z.string().trim().min(1).max(8000) }).strict();
 const chatSchema = z.object({
   mode: z.enum(['course', 'help']),
   courseSlug: z.string().regex(/^[a-z0-9-]+$/).max(120).optional(),
-  message: z.string().trim().min(1).max(2000),
-  history: z.array(messageSchema).max(8).default([]),
+  message: z.string().trim().min(1).max(4000),
+  history: z.array(messageSchema).max(12).default([]),
   pace: z.enum(['step-by-step', 'balanced', 'advanced']).default('balanced'),
 }).strict().refine(data => data.mode !== 'course' || !!data.courseSlug, { message: 'Choose a course for tutoring.' });
 
@@ -895,7 +903,6 @@ function isGreetingOnly(message: string) {
 
 const activeUsers = new Set<string>();
 const lastRequests = new Map<string, number>();
-const EXTERNAL_RESOURCE_PATTERN = /official|documentation|docs|reference|references|resource|resources|link|links|article|video|tutorial|internet|latest|external|web/i;
 aiRouter.post('/chat', handle(async (req, res) => {
   if (!req.user) { res.status(401).json({ error: 'Sign in to use AI.' }); return; }
 
@@ -910,13 +917,13 @@ aiRouter.post('/chat', handle(async (req, res) => {
   lastRequests.set(userId, now);
   try {
     const config = await readConfig();
-    const runtime = getEnabledRuntime(config);
+    const runtime = await getEnabledRuntime(config);
     if (!runtime) { res.status(503).json({ error: 'AI is disabled. Ask an administrator to configure the AI Provider.' }); return; }
     const courses = await prisma.course.findMany({
       where: { ...(input.mode === 'course' ? { slug: input.courseSlug } : {}) },
       select: {
-        slug: true, title: true, description: true, instructorName: true, instructorEmail: true, helpSpaceName: true,
-        weeks: { orderBy: { weekNumber: 'asc' }, select: { modules: { orderBy: { order: 'asc' }, select: { title: true, topics: { orderBy: { order: 'asc' }, select: { content: true } } } } } },
+        slug: true, title: true, description: true, category: true, status: true, instructorName: true, instructorEmail: true, helpSpaceName: true,
+        weeks: { orderBy: { weekNumber: 'asc' }, select: { weekNumber: true, modules: { orderBy: { order: 'asc' }, select: { title: true, topics: { orderBy: { order: 'asc' }, select: { content: true } } } } } },
         quests: { orderBy: { order: 'asc' }, select: { id: true, title: true, scenario: true, explanation: true, learnTopics: true } },
       },
     });
@@ -955,33 +962,28 @@ aiRouter.post('/chat', handle(async (req, res) => {
         text: `The HCL Learning Hub course hub lists available courses. Open a course learning path to study modules and topics. Quests and assessments provide practice and expert explanations. My Paths contains personal learning paths. Learner Tracker is available to managers and administrators. Help Session offers moderator contact details and a Google Chat support space. General Help moderator: ${helpMap['help.instructor.name'] || 'the HCL Learning Hub moderator'}. Moderator email: ${helpMap['help.instructor.email'] || 'shown in the Help Session panel'}. Moderator title: ${helpMap['help.instructor.title'] || 'HCL Software Learning Hub moderator'}. General support space: ${helpMap['help.spaces.generic.name'] || 'HCL Software General Help Space'}. General support scope: ${helpMap['help.spaces.generic.hint'] || 'login, access, and platform questions'}. Only administrators configure the AI Provider in Administration. AI Tutor is available in course assessments.`,
       });
 
-      // Build an explicit course list so the AI can answer factual questions such as
-      // "how many courses are there" accurately. Static (hard-coded) courses are not
-      // in the DB so they must be added separately.
-      const staticCourseLines = [
-        'DevOps Loop (category: Technology, 18 quests) — End-to-End DevOps Lifecycle: Plan, Control, Build, Deploy, Test, Measure. Route: /devops-loop.',
-        'AI Quest (category: Technology, 21 quests) — Generative AI and Machine Learning: GenAI, ML, NLP, RAG, AI Security, Prompt Engineering, Python, Docker. Route: /ai-quest.',
-      ];
-      const dbCourseLines = courses
-        .filter((c: any) => !['ai-quest', 'devops-loop'].includes(c.slug))
-        .map((c: any) => `${c.title}${c.category ? ` (category: ${c.category})` : ''} — ${c.description || 'A Learning Hub course.'}. Route: /c/${c.slug}.`);
-      const allCourseLines = [...staticCourseLines, ...dbCourseLines];
-      corpus.push({
+      const allCourseLines = courses.map(course =>
+        `${course.title} (category: ${course.category}, status: ${course.status}) - ${course.description || 'A Learning Hub course.'}.`);
+      // AI Quest is the catalog's only built-in fallback when its database row is absent.
+      if (!courses.some(course => course.slug === 'ai-quest')) {
+        allCourseLines.unshift('AI Quest (category: technology, status: live) - Generative AI and Machine Learning.');
+      }
+      corpus.push(...chunkSource({
         id: 'hub-courses-list',
         title: 'Learning Hub Available Courses',
         url: '/courses',
-        text: `The HCL Learning Hub has ${allCourseLines.length} course${allCourseLines.length !== 1 ? 's' : ''} currently available:\n${allCourseLines.join('\n')}`,
-      });
+        text: `The Learning Hub catalog lists ${allCourseLines.length} courses, including coming-soon previews. Only live courses are open for learning:\n${allCourseLines.join('\n')}`,
+      }));
 
       // Process / policy documents knowledge — loaded dynamically from the ProcessDocument
       // table so admins can manage the AI knowledge base without code changes.
-      const processDocuments = await (prisma as any).processDocument.findMany({
+      const processDocuments = await prisma.processDocument.findMany({
         where: { isRestricted: false, isArchived: false },
         orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
         select: { id: true, title: true, description: true, url: true, tags: true, knowledgeText: true },
       });
-      const reviewedProcessDocuments = processDocuments.filter((doc: any) =>
-        !(doc.tags || '').split(',').some((tag: string) => tag.trim().toLowerCase() === 'needs review'));
+      const reviewedProcessDocuments = processDocuments.filter(doc =>
+        !(doc.tags || '').split(',').some(tag => tag.trim().toLowerCase() === 'needs review'));
       corpus.push({
         id: 'proc-documents-folder',
         title: 'HCL Process Documents',
@@ -994,7 +996,7 @@ aiRouter.post('/chat', handle(async (req, res) => {
         if (doc.tags) textParts.push(`Tags: ${doc.tags}.`);
         if (doc.knowledgeText) textParts.push(doc.knowledgeText);
         textParts.push(`Reference: ${doc.url}`);
-        corpus.push({ id: `proc-doc-${doc.id}`, title: doc.title, url: doc.url, text: textParts.join(' ') });
+        corpus.push(...chunkSource({ id: `proc-doc-${doc.id}`, title: doc.title, url: doc.url, text: textParts.join('\n') }));
       }
     }
     if (isGreetingOnly(input.message)) {
@@ -1004,57 +1006,25 @@ aiRouter.post('/chat', handle(async (req, res) => {
       res.json({ answer: greeting, sources: [], model: runtime.model });
       return;
     }
-    let sources = retrieveSources(corpus, input.message);
-
-    if (!sources.length && /^(explain (that|it)|tell me more|give (me )?an example|why\??$|simpler|continue|go on|i (do not|don't) understand)/i.test(input.message)) {
-      const previousQuestion = [...input.history].reverse().find(message => message.role === 'user');
-      if (previousQuestion) sources = retrieveSources(corpus, previousQuestion.content);
-    }
-    // Keep simple tutor questions fast by skipping external web fetches unless the user explicitly
-    // asks for outside references, latest docs, or internet resources.
-    if (!sources.length && EXTERNAL_RESOURCE_PATTERN.test(input.message)) {
-      const webQueryParts = [
-        input.mode === 'course' ? courses[0]?.title : 'HCL Software Learning Hub',
-        input.message,
-      ].filter(Boolean);
-      const webResults = await searchPublicResources([webQueryParts.join(' '), input.message].filter(Boolean));
-      const webSources: KnowledgeSource[] = webResults.slice(0, 4).map((resource, index) => ({
-        id: `web-${index + 1}`,
-        title: resource.label,
-        text: `${resource.label}\n${resource.url}`,
-        url: resource.url,
-      }));
-      if (webSources.length) {
-        const merged = [...sources, ...webSources];
-        const seen = new Set<string>();
-        sources = merged.filter(source => {
-          const key = `${source.title}::${source.url}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        }).slice(0, 6);
-      }
-    }
-    if (!sources.length) {
-      sources = getFallbackSources(corpus, input.mode);
-    }
-    if (!sources.length) {
-      res.json({ answer: 'I could not find supporting material for that question in ' + (input.mode === 'course' ? 'this course. Ask about a course topic, or contact the moderator.' : 'the Learning Hub. Ask about the Hub or one of its courses, or contact the moderator.'), sources: [], model: runtime.model });
-      return;
-    }
+    const sources = retrieveSources(corpus, retrievalQuestion(input.message, input.history));
+    const contextWindow = Math.min(runtime.contextWindow, runtime.localModel.contextLength || runtime.contextWindow);
+    const options = getTutorResponseOptions(runtime.maxOutputTokens, contextWindow);
+    const context = buildTutorContext({ ...input, courseTitle: courses[0]?.title }, sources, options);
+    const think = getThinkingOption(runtime.localModel.thinkingValues, runtime.reasoning);
+    const warnings: string[] = [];
+    if (contextWindow < runtime.contextWindow) warnings.push(`Context limited to this model's ${contextWindow} tokens.`);
+    if (options.num_predict < runtime.maxOutputTokens) warnings.push(`Output limited to ${options.num_predict} tokens to leave room for context.`);
+    if (runtime.reasoning !== 'automatic' && think === undefined) warnings.push('This model does not expose the selected thinking control; its default behavior is used.');
     const result = await ollamaRequest(runtime.endpoint, '/api/chat', {
       model: runtime.model, stream: false,
-      messages: [
-        { role: 'system', content: tutorSystemPrompt(input.mode, input.pace, sources) },
-        ...input.history.slice(-6).map(message => ({ role: message.role, content: message.content.slice(0, 1500) })),
-        { role: 'user', content: input.message },
-      ],
-      options: getTutorResponseOptions({ message: input.message, pace: input.pace }, runtime.maxOutputTokens),
+      messages: context.messages,
+      ...(think === undefined ? {} : { think }),
+      options,
     });
     if (typeof result.message?.content !== 'string' || !result.message.content.trim()) throw new Error('Ollama returned no answer. Select a chat-capable model.');
     res.json({
-      answer: result.message.content.slice(0, 12000), model: runtime.model,
-      sources: sources.map((source, index) => ({ reference: index + 1, title: source.title, url: source.url })),
+      ...tutorAnswer(result.message.content, context.sources), model: runtime.model,
+      truncated: result.done_reason === 'length', warnings,
     });
   } finally { activeUsers.delete(userId); }
 }));

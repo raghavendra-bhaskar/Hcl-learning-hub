@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { useStore } from './store/useStore.js';
 import { api } from './lib/api.js';
@@ -40,19 +40,54 @@ function ProgressSync() {
   const store = useAppStore();
   const syncedRef = useRef(new Set());
   const auth = getAuth();
+  const owner = auth?.isLoggedIn ? String(auth.email || '').toLowerCase() : '';
+  const activeOwner = useRef(owner);
+  activeOwner.current = owner;
+  const [readyOwner, setReadyOwner] = useState('');
+  const [syncError, setSyncError] = useState('');
+  const [retry, setRetry] = useState(0);
 
   const aiQuestTotals = useMemo(() => Object.fromEntries(QUESTS.map(quest => [quest.id, quest.questions?.length || 1])), []);
   const devopsTotals = useMemo(() => Object.fromEntries(DEVOPS_QUESTS.map(quest => [quest.id, quest.questions?.length || 1])), []);
 
   useEffect(() => {
-    if (!auth?.isLoggedIn) return;
+    if (!owner) { setReadyOwner(''); return; }
+    setReadyOwner('');
+    let cancelled = false;
+    syncedRef.current.clear();
+    (async () => {
+      try {
+        store.prepareProgress(owner);
+        const entries = await api.get('/me/progress');
+        if (cancelled) return;
+        store.mergeServerProgress(entries);
+        setReadyOwner(owner);
+        setSyncError('');
+      } catch (error) {
+        if (!cancelled) setSyncError(`Could not load saved learning progress: ${error.message}`);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [owner, retry, store.prepareProgress, store.mergeServerProgress]);
+
+  useEffect(() => {
+    const refresh = () => setRetry(value => value + 1);
+    window.addEventListener('online', refresh);
+    window.addEventListener('focus', refresh);
+    return () => { window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); };
+  }, []);
+
+  useEffect(() => {
+    if (!owner || readyOwner !== owner || store.progressOwner !== owner) return;
     const courseEntries = Object.entries(store.courseCompletedQuests || {}).flatMap(([courseSlug, quests]) =>
       Object.entries(quests || {}).map(([questId, progress]) => ({
         module: courseSlug,
         questId,
-        score: Number(progress?.score || 1),
-        totalQuestions: 1,
+        score: Number(progress?.score ?? 1),
+        totalQuestions: Number(progress?.totalQuestions) || 1,
         xpEarned: Number(progress?.xpEarned || 0),
+        completedResources: progress?.completedResources || [],
+        correctAnswers: progress?.correctAnswers || [],
       }))
     );
     const entries = [
@@ -76,22 +111,28 @@ function ProgressSync() {
     let cancelled = false;
     (async () => {
       for (const entry of entries) {
-        const syncKey = `${entry.module}::${entry.questId}::${entry.score}::${entry.xpEarned}`;
+        if (cancelled) return;
+        const syncKey = `${owner}::${JSON.stringify(entry)}`;
         if (syncedRef.current.has(syncKey)) continue;
         syncedRef.current.add(syncKey);
         try {
-          await api.post('/me/progress', entry);
-        } catch {
+          const result = await api.post('/me/progress', entry);
+          if (activeOwner.current === owner && (entry.completedResources?.length || entry.correctAnswers?.length)) store.mergeServerProgress([result.progress]);
+        } catch (error) {
           syncedRef.current.delete(syncKey);
-          if (cancelled) return;
+          if (activeOwner.current !== owner) return;
+          setSyncError(`Learning progress is saved on this browser but could not sync: ${error.message}`);
+          return;
         }
       }
     })();
 
     return () => { cancelled = true; };
-  }, [auth?.isLoggedIn, aiQuestTotals, devopsTotals, store.completedQuests, store.courseCompletedQuests, store.devopsCompletedQuests]);
+  }, [owner, readyOwner, retry, aiQuestTotals, devopsTotals, store.progressOwner, store.completedQuests, store.courseCompletedQuests, store.devopsCompletedQuests, store.mergeServerProgress]);
 
-  return null;
+  return syncError && owner ? <div role="alert" className="fixed bottom-4 left-4 right-4 z-[100] rounded-xl border border-amber-500 bg-slate-950 p-3 text-sm text-amber-100">
+    {syncError} <button className="ml-3 underline" onClick={() => setRetry(value => value + 1)}>Retry sync</button>
+  </div> : null;
 }
 
 function AuthGuard({ children }) {

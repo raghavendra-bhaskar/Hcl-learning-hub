@@ -1,5 +1,9 @@
 # Hcl-learning-hub
-The **HCL Software Learning Hub** is a scenario-based, gamified training platform that teaches real-world technical skills through interactive quests. Engineers complete bite-sized quests, earn XP and badges, level up their commander, follow guided learning paths, and track team progress on a live leaderboard.
+The **HCL Software Learning Hub** brings together technology, process, and product learning for support engineers. Learners explore technical concepts, support procedures, and HCL Software products through practical scenarios, courses, curated resources, and personal learning paths.
+
+The Course Hub shows **Live** and **Coming Soon** courses by default. Toggle either status off to hide those cards; selecting only Live gives learners a live-only catalog. Coming Soon courses remain unavailable to open or add to a learning path even when shown.
+
+The first-time onboarding walkthrough introduces these three learning areas, scenario-based practice, personal learning paths, and learning at your own pace. It does not promote XP, levels, badges, or leaderboard competition; existing scoring and progress features are unchanged.
 
 ## Current project overview
 
@@ -8,6 +12,16 @@ The **HCL Software Learning Hub** is a scenario-based, gamified training platfor
 - Dev server: Vite on `5173` by default
 - API server: `4000`
 - Shared DB-backed course system for AI Quest, DevOps Loop, and custom courses
+
+Continuous learning plays quest resources in sequence, with each quest's quiz available afterward. Slides and standalone scenarios remain available in individual quest lessons, but are not included in the continuous-learning resource list.
+
+Quest edits preserve existing non-playable video/search-result URLs when those resource URLs and types are unchanged. New or modified video resources require a direct playable URL; use the **Link** resource type for a YouTube search page instead of expecting inline video playback.
+
+Quest playback uses the resource URL saved in the editor; resource titles never substitute a different video. New quests without authored resources start with a replaceable Google Drive course video. Migration `20261203000000_replace_legacy_video_search_resources` replaces existing non-playable YouTube search-result resources (including module fallbacks) with that same video, while preserving all manually configured playable links and quest content. Apply migrations with `npm run prisma:deploy --prefix server` before starting an updated backend.
+
+DB-backed course progress is shared between continuous learning, individual quests, Course Home, and My Learning. Each unique quest resource and each quiz question counts as one completion unit; slides/scenarios are optional. Use **Next resource** / **Complete resource** (or finish a native video) to complete a resource. Quiz questions count only when answered correctly, and 100% requires every resource and quiz question. Revisits do not award extra progress or XP. Existing continuous-session resource checkmarks are imported; bookmarks are account-scoped, and progress synchronizes to the signed-in account on the API. Sync failures show a retry notice and retain local progress.
+
+Before running this version, apply `npm run prisma:deploy --prefix server` and regenerate the Prisma client with `npm run prisma:generate --prefix server`. The learning-progress migration adds completion arrays to existing progress rows without removing quiz results.
 
 ## TLS certificates
 
@@ -24,7 +38,24 @@ The Learning Hub uses a mix of **platform roles** and **course-scoped editing pe
 | **Administrator** | Full platform owner | User administration, course creation/deletion/reorder, moderator assignment, deployment controls, platform configuration, learner/manager visibility |
 | **Manager** | Team progress owner | Learner Tracker access, subordinate/learner visibility, team progress review, manager workflows |
 | **Learner** | Primary end user | Course Hub access, learning paths, quests, quizzes, results, avatar editing, personal progress, badges, AI Tutor/Help where enabled |
-| **Moderator** | Course editor for assigned courses | Not a separate database role; this is a **course-level permission** assigned by an administrator so a user can edit only selected DB-backed courses |
+| **Course Moderator** | Course editor for assigned courses | `MODERATOR` platform role; editing still requires a **course-level permission** assigned by an administrator for each selected DB-backed course |
+
+### App-specific Okta groups / roles
+
+Use these exact names in the Okta `groups` or `roles` array claim:
+
+| App role name | Stored role | Access |
+|---|---|---|
+| `hcl-learning-hub:learner` | `USER` | Personal learning, progress, learning paths, course catalog |
+| `hcl-learning-hub:course-moderator` | `MODERATOR` | Learner access; edit only explicitly assigned courses |
+| `hcl-learning-hub:manager` | `MANAGER` | Learner access plus assigned-team tracking |
+| `hcl-learning-hub:admin` | `ADMIN` | Full Learning Hub administration |
+
+These are Learning Hub roles, not Okta or Keycloak realm-management permissions. Role names are matched exactly after trimming and case normalization; unrelated groups containing "admin" or "manager" do not grant privileges. Exact legacy names `admin`, `admins`, `manager`, `managers`, `user`, `users`, and `learner` remain supported. The highest matching role is used, and existing higher roles are preserved on login. Administrators can change roles through the user table. Configure Okta to include the assigned app groups/roles in the login claims; creating a role in the app does not create an Okta group.
+
+The Okta Users page includes a role reference and a Course Moderator selector/filter. Assign course editors separately in the course editor; existing per-course assignments for learners and managers remain valid.
+
+Before starting the updated backend on a deployment, apply the new enum migration with `npm run prisma:deploy --prefix server`, then generate the client with `npm run prisma:generate --prefix server` and build the backend. This migration adds `MODERATOR` without modifying existing users.
 
 ### Functional access by role
 
@@ -44,12 +75,16 @@ The Learning Hub uses a mix of **platform roles** and **course-scoped editing pe
 - Can use manager-related workflows for subordinate visibility and reporting.
 - On first Okta login, an existing manager record is matched by email (case-insensitive) and linked to the Okta identity without changing its ID, role, or learner assignments. Okta first/last-name claims refresh the display name and the source becomes **Okta**. Later learner logins do not replace a manager's name with an email-only placeholder. Missing/invalid login emails and conflicting Okta identities are rejected.
 
-Verify this account-linking behavior with `npm run test:auth --prefix server`.
 - Cannot perform full platform administration unless also granted administrator access.
+
+Manager placeholders initially show the email because a learner's manager claim may contain no name or Okta subject. With an Okta API token configured in **Authentication Realm**, login fetches `/api/v1/users/{manager-email}` to resolve the manager's first/last names and Okta ID. **Sync Managers from Okta** now also updates those profile fields and marks the resolved manager as Okta-sourced, preserving the manager's local record ID and assignments. The API token needs permission to read the relevant Okta directory users. Without directory access, the manager's own login refreshes the profile from `openid profile email` claims. Failed directory lookups are logged and retain the email-based assignment; identity conflicts are rejected rather than relinked.
+
+Verify account linking, profile sync, and role mapping with `npm run test:auth --prefix server`.
 
 #### Learner
 
 - Can sign in, create/edit an avatar, and use the Course Hub.
+- Can see courses marked **Coming soon** in the catalog, including search/category filtering. Upcoming courses cannot be opened or added to a learning path until published.
 - Can open course pages, learning paths, learning content, quizzes, and results.
 - Can earn XP, badges, and course progress.
 - Can access personal learning experiences such as Help Session, AI Tutor, and personal learning paths where available.
@@ -57,7 +92,7 @@ Verify this account-linking behavior with `npm run test:auth --prefix server`.
 
 #### Moderator
 
-- Moderator is a **scoped editor assignment**, not a standalone Prisma `Role` enum value.
+- `MODERATOR` is a platform role identifying a course moderator; it does not grant blanket editing access.
 - A moderator is typically an existing learner, manager, or administrator who is granted edit rights for one or more specific courses.
 - Can edit only the courses assigned to them by an administrator.
 - Can update course structure/content for those assigned courses, including quest-related authoring flows.
@@ -810,20 +845,28 @@ Full operator documentation: [packaging/README.md](packaging/README.md) and
 
 ### Local Ollama AI Tutor
 
-1. Start Ollama on the machine reachable by the Hub API. Install a chat model, for example `ollama pull llama3.2` (run `ollama serve` only if Ollama is not already running).
-2. Sign in as an administrator and open **Administration > Integrations > Ollama**.
+1. Start Ollama on the machine reachable by the Hub API (run `ollama serve` only if Ollama is not already running). Install an HCL-approved local chat model if needed; the Hub does not download models automatically.
+2. Sign in as an administrator and open **Administration > Integrations > AI Provider**.
 3. Enter `http://localhost:11434` when the API and Ollama run on the same laptop. Models are discovered automatically from `/api/tags`; models currently loaded in memory are marked **running** using `/api/ps`. Installed models need not already be loaded to select them.
-4. Select a chat-capable model, enable AI, and save. Use **Test Saved Provider** to ask a Hub question. Save another model to compare responses. Embedding-only models cannot answer chat requests.
-5. Learners can open **AI Tutor** in course quests/assessments and **AI Help** in Help Session. The pace selector and recent conversation provide session-level adaptation. Conversations are not persisted and clear when leaving the page.
-6. Each Help Session can switch between General Platform Support and every configured course, including coming-soon courses. On a course editor page, administrators can use **AI Course Topic Builder** to generate a reviewable outline from a short description, then add the approved weeks, modules, and topics.
+4. Select a chat-capable model, enable AI, and save. `/api/show` checks its capabilities before activation and inference. Cloud models, direct Ollama cloud endpoints, and embedding-only models are rejected. Other provider profiles can be stored, but only local/self-hosted Ollama inference is supported. Use **Test Saved Provider** to compare answers after saving.
+5. Learners can open **AI Tutor** in course quests/assessments and **AI Help** in Help Session. **Answer depth** offers step-by-step, balanced, and advanced explanations. Recent conversation provides session-level adaptation; conversations are not persisted and clear when leaving the page or changing the course/help scope.
+6. Help Session follows the current course, or provides General Platform Support outside courses. On a course editor page, administrators can use **AI Course Topic Builder** to generate a reviewable outline from a short description, then add the approved weeks, modules, and topics.
 
 Endpoint connectivity is from the **backend**, not the browser. With Docker Desktop, use `http://host.docker.internal:11434`; for a remote API, use a private address reachable from that server, not its `localhost`. Ollama may need a listening address that accepts that connection. Restrict firewall access to the backend; do not expose an unauthenticated Ollama server to the public internet. Browser CORS changes are not needed because the API proxies requests.
 
-Retrieval-augmented generation (RAG) uses MiniSearch full-text retrieval over live course descriptions, module topics, assessment scenarios, learning topics, and explanations in PostgreSQL. Course chat retrieves only the selected course; AI Help searches live Hub courses plus platform help. Source links accompany answers. Course edits are available on the next question without an indexing job. Linked videos, PDFs, and external websites are **not** downloaded or indexed; add their instructional text as course topics to make it retrievable. Sparse course material produces limited answers.
+**Model settings and limits:** The default context window is 8,192 tokens and the default output budget is 2,048 tokens. Replies use the configured output budget rather than a short, question-length-based ceiling; output is bounded to half the effective context window to reserve input space. Context is capped at the model's reported native limit. The question, relevant excerpts, and newest whole chat messages are packed into an approximate byte-based budget with a safety reserve, not an exact tokenizer count. Up to 12 recent messages are accepted. Reasoning controls are sent only when the model explicitly supports them; selecting High cannot add reasoning capability to a model that lacks it. Unsupported controls and reduced limits produce visible warnings, and answers stopped by the output limit are marked incomplete.
 
-No-match questions are declined without calling the model. Instructions constrain answers to retrieved material, but probabilistic models can still hallucinate or ignore scope instructions; citations are retrieved references, not independently verified claims. The tutor is a study aid, not an assessment-integrity boundary, and its corpus includes explanations. No student profile, credentials, or progress records are sent to Ollama. Questions, recent chat, and retrieved course text are sent to the administrator-configured endpoint. AI is disabled by default; no schema migration or embedding model is required.
+Larger, more capable models can improve explanations but need more RAM/VRAM and may be much slower when weights spill onto the CPU. Context size also increases memory use. Compare representative Hub questions, technical examples, follow-ups, and unknown-policy questions before changing the active model; neither parameter count nor a larger token budget guarantees accuracy. Prompt and retrieval improvements do not give a small local model frontier-model capability.
 
-Requests have a two-minute inference timeout, bounded input/output, one active request per user, and four concurrent requests per API process. Nginx allows 150 seconds for the upstream response. For a multi-replica deployment, use a shared limiter before increasing usage. Endpoint configuration is trusted-admin functionality; enforce network egress restrictions in shared or production deployments.
+Retrieval-augmented generation (RAG) uses MiniSearch full-text retrieval over course descriptions, module topics, assessment scenarios, learning topics, and explanations in PostgreSQL. Course chat retrieves only the selected course and its help details. AI Help searches Hub courses, platform help, and process-document text that is not restricted, archived, or tagged `Needs Review`. The catalog distinguishes coming-soon previews from live courses. Long documents are split into overlapping excerpts, and follow-up retrieval uses recent user questions, not assistant claims. Content edits are available on the next question without an indexing job. Linked videos, PDFs, and external websites are **not** downloaded or indexed by tutor chat; add their instructional text as course topics or reviewed process knowledge to make it retrievable.
+
+Hub-specific policies, response times, people, course structure, and product procedures must be supported by supplied excerpts. Missing facts should be referred to the moderator rather than guessed. When no relevant excerpt exists, the model may still explain related general technical concepts, labelled **General technical guidance (not verified against Hub material)**. Tutor/help chat does not browse the web or call cloud inference. This restriction does not change the separate course builder's external-resource discovery.
+
+Only references cited in the answer are displayed. Invalid citation numbers fail explicitly, private thinking fields are not returned, and uncited answers display a warning not to treat them as verified Hub policy. Citation checks validate reference numbers, **not whether the cited text supports every claim**. Models can hallucinate, omit labels, or ignore scope instructions; verify important procedures and commands against authoritative documentation. The tutor is a study aid, not an assessment-integrity boundary, and its corpus includes explanations.
+
+Questions, recent chat, and retrieved Hub text are sent to the administrator-configured Ollama endpoint, including moderator contact details present in retrieved help content. Student profile, credential, and progress records are not added as context. AI is disabled by default; existing configurations receive default context settings without a schema migration or embedding model. Application checks are not a network-isolation guarantee: use an HCL-controlled server and enforce network egress restrictions where local-only operation is required.
+
+Tutor inference has a five-minute timeout, bounded input/output, one active request per user, and four concurrent requests per API process. Nginx allows 330 seconds for the upstream response so the API can return its timeout error. Align any additional reverse proxies with that limit. For a multi-replica deployment, use a shared limiter before increasing usage. Endpoint configuration is trusted-admin functionality.
 
 Verify the AI integration with `npm run test:ai --prefix server`, `npm run build --prefix server`, and `npm run build`.
 

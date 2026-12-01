@@ -10,7 +10,6 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
   const isLight = theme === 'light';
   const auth = getAuth();
   const learnerName = auth?.name || auth?.email || 'there';
-  const showPaceControls = auth?.role === 'ADMIN';
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -36,6 +35,13 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
 
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
+    pending.current?.abort();
+    setMessages([]);
+    setQuestion('');
+    setBusy(false);
+    setError('');
+  }, [courseSlug, mode]);
+  useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [messages, busy]);
   useEffect(() => {
@@ -43,8 +49,8 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
     setMessages([{
       role: 'assistant',
       content: mode === 'course'
-        ? `Hi ${learnerName}. I can help with this course. Ask me about a topic, concept, quest, or example.`
-        : `Hi ${learnerName}. I can help with the Learning Hub and its courses. Ask me about a course, learning path, moderator, or support space.`,
+        ? `Hi ${learnerName}. Ask about this course or a related technical concept. I can explain, compare approaches, or walk through an example.`
+        : `Hi ${learnerName}. I can help with technology, process, and product learning. Ask about Hub content or a related technical concept.`,
       sources: [],
     }]);
   }, [open, status?.enabled, messages.length, mode, learnerName]);
@@ -61,10 +67,13 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
     try {
       const result = await api.post('/ai/chat', {
         mode, ...(mode === 'course' ? { courseSlug } : {}), message, pace,
-        history: messages.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 4000) })),
+        history: messages.slice(-12).map(({ role, content }) => ({ role, content: content.slice(0, 8000) })),
       }, { signal: controller.signal });
       if (controller.signal.aborted) return;
-      setMessages(previous => [...previous.slice(-18), { role: 'user', content: message }, { role: 'assistant', content: result.answer, sources: result.sources, model: result.model }]);
+      setMessages(previous => [...previous.slice(-18), { role: 'user', content: message }, {
+        role: 'assistant', content: result.answer, sources: result.sources, model: result.model,
+        grounding: result.grounding, truncated: result.truncated, warnings: result.warnings || [],
+      }]);
       setQuestion('');
     } catch (error) {
       if (!controller.signal.aborted) setError(error.message);
@@ -90,20 +99,21 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
       </button>
       {open && <div id={panelId} className="pb-4 space-y-3">
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          {showPaceControls && <label className={`flex items-center gap-2 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>Pace
+          <label className={`flex items-center gap-2 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>Answer depth
             <select value={pace} onChange={event => setPace(event.target.value)} disabled={busy}
               className={`border rounded-lg px-2 py-2 ${isLight ? 'bg-white text-slate-900 border-slate-300' : 'bg-space-950 text-slate-200 border-white/20'}`}>
               <option value="step-by-step">Step by step</option>
               <option value="balanced">Balanced</option>
               <option value="advanced">Advanced</option>
             </select>
-          </label>}
-          <span className={isLight ? 'text-slate-600' : 'text-slate-400'}>{status?.enabled ? 'AI ready' : (status ? 'AI unavailable' : 'Connecting...')}</span>
+          </label>
+          <span className={isLight ? 'text-slate-600' : 'text-slate-400'}>{status?.enabled ? `Local AI: ${status.model}` : (status ? 'AI unavailable' : 'Connecting...')}</span>
           <button type="button" onClick={() => { setMessages([]); setError(''); setQuestion(''); }} disabled={busy || !messages.length}
             title="Clear conversation" aria-label="Clear conversation" className={`ml-auto p-2 disabled:opacity-40 ${isLight ? 'text-slate-500 hover:text-slate-900' : 'text-slate-400 hover:text-white'}`}>
             <Trash2 size={16} />
           </button>
         </div>
+        <p className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>Hub facts need supporting references. General technical guidance is labelled separately and may need verification. No live web browsing.</p>
 
         {status && !status.enabled && <p className={`text-sm ${isLight ? 'text-amber-700' : 'text-amber-300'}`} role="status">AI is disabled. Ask an administrator to configure the AI Provider.</p>}
         <div ref={transcript} role="log" aria-label={`${title} conversation`} aria-live="polite"
@@ -113,8 +123,13 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
               {message.role === 'user' ? 'You' : 'AI Tutor'}
             </p>
             <p className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>{message.content}</p>
+            {message.grounding && <p className="mt-2 text-xs text-slate-500">
+              {message.grounding === 'hub-assisted' ? 'Hub sources cited; general guidance may also be included.' : 'No Hub sources cited. Do not treat this answer as verified Hub policy.'}
+            </p>}
+            {message.truncated && <p role="status" className={`mt-2 text-xs ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>The answer reached the output limit. Ask to continue, or have an administrator increase the token budget.</p>}
+            {message.warnings?.map(warning => <p key={warning} className="mt-1 text-xs text-slate-500">{warning}</p>)}
             {!!message.sources?.length && <details className="mt-2 group">
-              <summary className={`cursor-pointer text-xs ${isLight ? 'text-slate-500 hover:text-slate-900' : 'text-slate-500 hover:text-cyan-300'}`}>Retrieved sources ({message.sources.length})</summary>
+              <summary className={`cursor-pointer text-xs ${isLight ? 'text-slate-500 hover:text-slate-900' : 'text-slate-500 hover:text-cyan-300'}`}>Cited Hub sources ({message.sources.length})</summary>
               <div className="mt-2 space-y-1 pl-3 border-l" style={{ borderColor: isLight ? 'rgba(100,116,139,0.14)' : 'rgba(255,255,255,0.1)' }}>
                 {message.sources.map(source => <Link key={source.reference} to={source.url} onClick={onNavigate}
                   className={`block text-xs hover:underline [overflow-wrap:anywhere] ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>
@@ -129,7 +144,7 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
         <form onSubmit={send} className="flex items-end gap-2">
           <label className="flex-1 min-w-0">
             <span className="sr-only">Question for {title}</span>
-            <textarea value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={handleKeyDown} maxLength={2000} rows={2}
+            <textarea value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={handleKeyDown} maxLength={4000} rows={2}
               disabled={busy || !status?.enabled} placeholder={mode === 'course' ? 'Ask about this course...' : 'Ask about the Learning Hub...'}
               className={`w-full resize-y min-h-[64px] max-h-40 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-40 ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-white/5 border-white/20 text-white'}`} />
           </label>

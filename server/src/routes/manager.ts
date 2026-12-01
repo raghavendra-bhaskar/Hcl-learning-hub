@@ -38,11 +38,15 @@ type ModBucket = { quests: number; xp: number; lastActivity: string | null };
 
 type CourseMeta = { slug: string; title: string; totalQuests: number };
 
+function hasQuizAttempt(progress: { score: number; completedResources?: string[] }) {
+  return progress.score > 0 || !progress.completedResources?.length;
+}
+
 function buildSummary(u: any, trackedCourses: CourseMeta[]) {
   const totalXP  = (u.progress as any[]).reduce((s: number, p: any) => s + p.xpEarned, 0);
   const byModule = (u.progress as any[]).reduce((acc: Record<string, ModBucket>, p: any) => {
     const b = (acc[p.module] ??= { quests: 0, xp: 0, lastActivity: null });
-    b.quests += 1;
+    if (hasQuizAttempt(p)) b.quests += 1;
     b.xp     += p.xpEarned;
     const ts  = p.completedAt.toISOString();
     if (!b.lastActivity || ts > b.lastActivity) b.lastActivity = ts;
@@ -53,7 +57,8 @@ function buildSummary(u: any, trackedCourses: CourseMeta[]) {
     const achieved = certs.some((cert: any) => cert.status === 'achieved');
     const inProgress = certs.some((cert: any) => cert.status === 'in-progress');
     const assigned = certs.some((cert: any) => cert.status === 'assigned');
-    const completedQuests = (u.progress as any[]).filter((progress: any) => progress.module === course.slug).length;
+    const completedQuests = (u.progress as any[]).filter((progress: any) => progress.module === course.slug && hasQuizAttempt(progress)).length;
+    const hasLearningActivity = (u.progress as any[]).some((progress: any) => progress.module === course.slug);
     const percentage = achieved
       ? 100
       : course.totalQuests > 0
@@ -61,7 +66,7 @@ function buildSummary(u: any, trackedCourses: CourseMeta[]) {
       : 0;
     const status = achieved
       ? 'completed'
-      : completedQuests > 0 || inProgress
+      : hasLearningActivity || inProgress
       ? 'in-progress'
       : assigned
       ? 'opted'
@@ -83,7 +88,7 @@ function buildSummary(u: any, trackedCourses: CourseMeta[]) {
     managerId:       u.managerId ?? null,
     managers:        (u.assignedManagers ?? []).map((am: any) => am.manager),
     totalXP,
-    questsCompleted: (u.progress as any[]).length,
+    questsCompleted: u.progress.filter(hasQuizAttempt).length,
     badgeCount:      (u.badges as any[]).length,
     certifications:  (u.certifications as any[]).map((c: any) => ({
       certId:     c.certId,
@@ -228,7 +233,7 @@ managerRouter.get('/subordinates', async (req, res) => {
     const totalXP  = s.progress.reduce((sum, p) => sum + p.xpEarned, 0);
     const byModule = s.progress.reduce<Record<string, { quests: number; xp: number }>>((acc, p) => {
       const bucket = (acc[p.module] ??= { quests: 0, xp: 0 });
-      bucket.quests += 1;
+      if (hasQuizAttempt(p)) bucket.quests += 1;
       bucket.xp     += p.xpEarned;
       return acc;
     }, {});
@@ -238,7 +243,7 @@ managerRouter.get('/subordinates', async (req, res) => {
       email:           s.email,
       role:            s.role,
       totalXP,
-      questsCompleted: s.progress.length,
+      questsCompleted: s.progress.filter(hasQuizAttempt).length,
       badges:          s.badges.length,
       certifications:  s.certifications
         .filter((c) => c.status === 'achieved')

@@ -23,6 +23,7 @@ function makeIntegration(overrides = {}) {
     apiKey: overrides.apiKey || '',
     model: overrides.model || '',
     maxOutputTokens: overrides.maxOutputTokens || 2048,
+    contextWindow: overrides.contextWindow || 8192,
     reasoning: overrides.reasoning || 'automatic',
     enabled: !!overrides.enabled,
   };
@@ -35,6 +36,9 @@ export default function AIProviderTab() {
   const [selectedId, setSelectedId] = useState('');
   const [draft, setDraft] = useState(null);
   const [models, setModels] = useState([]);
+  const [modelInfo, setModelInfo] = useState(null);
+  const [modelError, setModelError] = useState('');
+  const [inspectingModel, setInspectingModel] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [discovering, setDiscovering] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -82,6 +86,22 @@ export default function AIProviderTab() {
     }, 600);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [draft?.endpoint, draft?.provider, refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setModelInfo(null);
+    setModelError('');
+    setInspectingModel(false);
+    if (draft?.provider !== 'ollama' || !draft?.model || !draft?.endpoint) return () => controller.abort();
+    setInspectingModel(true);
+    const timer = setTimeout(() => {
+      api.post('/ai/model-info', { endpoint: draft.endpoint, model: draft.model }, { signal: controller.signal })
+        .then(info => { if (!controller.signal.aborted) setModelInfo(info); })
+        .catch(error => { if (!controller.signal.aborted) setModelError(error.message); })
+        .finally(() => { if (!controller.signal.aborted) setInspectingModel(false); });
+    }, 400);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [draft?.endpoint, draft?.provider, draft?.model, refresh]);
 
   const change = (field, value) => {
     setDraft(previous => ({ ...previous, [field]: value }));
@@ -144,6 +164,7 @@ export default function AIProviderTab() {
         model: draft.model.trim(),
         apiKey: draft.apiKey || '',
         maxOutputTokens: Number(draft.maxOutputTokens) || 2048,
+        contextWindow: Number(draft.contextWindow) || 8192,
         enabled: draft.provider === 'ollama' ? !!draft.enabled : false,
       };
       const existing = (config.integrations || []).filter(integration => integration.id !== normalizedDraft.id);
@@ -266,7 +287,7 @@ export default function AIProviderTab() {
               <select id="provider-model" value={draft.model} onChange={event => change('model', event.target.value)}
                 disabled={discovering || saving || !models.length} className={`${inputClass} min-w-0`}>
                 <option value="">{discovering ? 'Discovering models...' : 'Select an installed model'}</option>
-                {models.map(model => <option key={model.name} value={model.name}>{model.name}{model.running ? ' (running)' : ''}</option>)}
+                {models.map(model => <option key={model.name} value={model.name} disabled={model.cloud}>{model.name}{model.cloud ? ' (cloud - disabled)' : model.running ? ' (running)' : ''}</option>)}
               </select>
               <button type="button" onClick={() => { setRefresh(value => value + 1); setSaved(false); }} disabled={discovering || saving}
                 title="Refresh models" aria-label="Refresh models" className={`w-11 h-11 shrink-0 rounded-lg border flex items-center justify-center disabled:opacity-40 ${isLight ? 'border-slate-300 text-cyan-700 bg-white' : 'border-white/20 text-cyan-300'}`}>
@@ -276,29 +297,44 @@ export default function AIProviderTab() {
             : <input id="provider-model" type="text" value={draft.model} onChange={event => change('model', event.target.value)}
               disabled={saving} placeholder="Enter model name" className={inputClass} />}
           {discoveryError && <p role="alert" className={`text-sm mt-2 ${isLight ? 'text-red-600' : 'text-red-300'}`}>{discoveryError}</p>}
+          {modelError && <p role="alert" className={`text-sm mt-2 ${isLight ? 'text-red-600' : 'text-red-300'}`}>{modelError}</p>}
+          {inspectingModel && <p className="text-xs mt-2 text-slate-500">Checking local model capabilities...</p>}
+          {modelInfo && <p className="text-xs mt-2 text-slate-500">
+            {modelInfo.parameterSize || 'Local chat model'} · {modelInfo.contextLength ? `Up to ${modelInfo.contextLength.toLocaleString()} context tokens` : 'Context limit not reported'} · {modelInfo.thinkingValues.some(value => value !== false) ? 'Thinking controls available' : 'No explicit thinking control reported'}
+          </p>}
           {draft.provider === 'ollama' && !discovering && !discoveryError && !models.length && <p role="status" className={`text-sm mt-2 ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>No installed models found on this endpoint.</p>}
         </div>
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="grid gap-5 lg:grid-cols-3">
           <label className={`block text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>Max output tokens
             <input type="number" min="64" max="32768" value={draft.maxOutputTokens} onChange={event => change('maxOutputTokens', event.target.value)}
               disabled={saving} placeholder="Default: 2048" className={`${inputClass} mt-2`} />
           </label>
+          <label className={`block text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>Context window (tokens)
+            <input type="number" min="4096" max="131072" value={draft.contextWindow} onChange={event => change('contextWindow', event.target.value)}
+              disabled={saving} className={`${inputClass} mt-2`} />
+          </label>
           <label className={`block text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>Reasoning
             <select value={draft.reasoning} onChange={event => change('reasoning', event.target.value)} disabled={saving} className={`${inputClass} mt-2`}>
               <option value="automatic">Automatic</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
+              {['low', 'medium', 'high'].map(level => <option key={level} value={level}
+                disabled={draft.provider === 'ollama' && !modelInfo?.thinkingValues.some(value => value === true || value === level)}>
+                {level[0].toUpperCase() + level.slice(1)}
+              </option>)}
             </select>
           </label>
         </div>
+        {draft.provider === 'ollama' && <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+          Local inference only; cloud-tagged models are blocked and tutor chat does not browse the web. Replies can use the configured output budget instead of a short fixed cap.
+          Larger context windows and models need more RAM/VRAM and may be slower. At most half the context is reserved for output.
+          Thinking levels use the model's supported controls (on/off for boolean-only models); they do not upgrade a non-reasoning model.
+        </p>}
         <label className={`flex items-center gap-3 text-sm ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
           <input type="checkbox" checked={draft.enabled} onChange={event => change('enabled', event.target.checked)} disabled={saving || draft.provider !== 'ollama'} className="w-4 h-4 accent-cyan-500" />
           Use this integration for AI Tutor and AI Help
         </label>
         {draft.provider !== 'ollama' && <p className={`text-xs ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>This provider profile is saved for administrator planning. The current runtime chat path executes only through an active Ollama integration.</p>}
         <div className="flex items-center gap-4">
-          <button type="submit" disabled={saving || (draft.provider === 'ollama' && draft.enabled && (discovering || !draft.model || !models.some(model => model.name === draft.model)))}
+          <button type="submit" disabled={saving || (draft.provider === 'ollama' && draft.enabled && (discovering || inspectingModel || !modelInfo || !!modelError || !draft.model || !models.some(model => model.name === draft.model && !model.cloud)))}
             className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-white text-sm font-semibold disabled:opacity-40"
             style={{ background: isLight ? '#0891b2' : undefined }}>
             {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} Save

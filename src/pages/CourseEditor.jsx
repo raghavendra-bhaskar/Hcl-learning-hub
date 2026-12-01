@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { getAuth } from './LoginPage.jsx';
-import { canEmbedResource, validateEmbeddableVideoResource } from '../lib/learningResourceEmbeds.js';
+import { canEmbedResource, validateEmbeddableVideoResource, validateQuestResourceChanges } from '../lib/learningResourceEmbeds.js';
 import { useAppStore } from '../App.jsx';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -18,6 +18,7 @@ const RESOURCE_TYPES = [
   { id: 'udemy',    label: 'Udemy',       icon: '🎓', color: '#a78bfa' },
   { id: 'oreilly',  label: "O'Reilly",    icon: '📕', color: '#d97706' },
   { id: 'ibm',      label: 'IBM Docs',    icon: '📘', color: '#0f62fe' },
+  { id: 'HCL',      label: 'HCL Docs',    icon: '📘', color: '#0f62fe' },
   { id: 'read',     label: 'Article',     icon: '📖', color: '#22d3ee' },
   { id: 'workshop', label: 'Workshop',    icon: '🛠️', color: '#f59e0b' },
   { id: 'link',     label: 'Link',        icon: '🔗', color: '#94a3b8' },
@@ -1336,24 +1337,24 @@ const QUEST_RESOURCE_TYPES = [
   { id:'udemy',   label:'Udemy', icon:'🎓' },
   { id:'oreilly', label:"O'Reilly", icon:'📕' },
   { id:'ibm',     label:'IBM Docs', icon:'📘' },
+  { id:'hcl',     label:'HCL Docs', icon:'📘' },
   { id:'read',    label:'Article', icon:'📖' },
   { id:'link',    label:'Link', icon:'🔗' },
 ];
-const EMPTY_QUEST = { title:'', scenario:'', optionA:'', optionB:'', optionC:'', optionD:'', correct:'A', explanation:'', xp:10, moduleId:'', learnTopics:[], learnResources:[], solutionRequest:'' };
-const DEFAULT_STEP_VIDEO_URL = 'https://drive.google.com/file/d/1-ms4MaOTQun3OpJz6R6jdXg36pgmhyLx/view?usp=vids_web';
-const DEFAULT_STEP_VIDEO_DURATION_SECONDS = 981;
+const EMPTY_QUEST = { title:'', scenario:'', optionA:'', optionB:'', optionC:'', optionD:'', correct:'A', explanation:'', xp:10, moduleId:'', learnTopics:[], learnResources:[], quizQuestions:[], solutionRequest:'' };
 
 function uid() { return Math.random().toString(36).slice(2); }
 
-function makeStepVideoPlaceholder(stepIndex) {
+function toQuizQuestion(question = {}) {
   return {
-    _id: `placeholder-video-${stepIndex}`,
-    type: 'youtube',
-    label: `Placeholder video · Step ${stepIndex + 1}`,
-    url: DEFAULT_STEP_VIDEO_URL,
-    durationSeconds: DEFAULT_STEP_VIDEO_DURATION_SECONDS,
-    stepIndex,
-    isPlaceholder: true,
+    scenario: String(question.scenario || ''),
+    optionA: String(question.optionA || ''),
+    optionB: String(question.optionB || ''),
+    optionC: String(question.optionC || ''),
+    optionD: String(question.optionD || ''),
+    correct: CORRECT_OPTIONS.includes(question.correct) ? question.correct : 'A',
+    explanation: String(question.explanation || ''),
+    xp: Number(question.xp) || 10,
   };
 }
 
@@ -1382,68 +1383,58 @@ function QuestForm({ initialData, courseId, order = 0, weeks = [], onSave, onCan
         .filter(topic => !topic.isSolutionRequest), topic => topic.content)
     : [];
   const storedResources = Array.isArray(initialData?.learnResources)
-    ? uniqueEntriesByText(initialData.learnResources.map(resource => resource?.isPlaceholder
-      && resource.url === DEFAULT_STEP_VIDEO_URL && !Number(resource.durationSeconds)
-      ? { ...resource, durationSeconds: DEFAULT_STEP_VIDEO_DURATION_SECONDS }
-      : resource), resource => resource.stepIndex !== null && resource.stepIndex !== undefined
-      ? `${resource.url}:step:${resource.stepIndex}`
-      : resource.url || `${resource.type}:${resource.label}`)
+    ? uniqueEntriesByText(initialData.learnResources.filter(resource => !resource?.isPlaceholder), resource => resource.url || `${resource.type}:${resource.label}`)
+        .map((resource, index) => ({ ...resource, _originalIndex: index }))
     : [];
-  const initResources = (() => {
-    const resources = [...storedResources];
-    const stepCount = initTopics.length + 1;
-    const assignedSteps = new Set(resources
-      .filter(canEmbedResource)
-      .filter(resource => resource.stepIndex !== null && resource.stepIndex !== undefined && Number.isInteger(Number(resource.stepIndex)))
-      .map(resource => Number(resource.stepIndex)));
-    const legacyVideoCount = resources.filter(resource => canEmbedResource(resource)
-      && (resource.stepIndex === null || resource.stepIndex === undefined || !Number.isInteger(Number(resource.stepIndex)))).length;
-    const legacyStartStep = initTopics.length > 0 ? 1 : 0;
-    for (let videoIndex = 0; videoIndex < legacyVideoCount; videoIndex += 1) assignedSteps.add(legacyStartStep + videoIndex);
-    for (let stepIndex = 0; stepIndex < stepCount; stepIndex += 1) {
-      if (!assignedSteps.has(stepIndex)) resources.push(makeStepVideoPlaceholder(stepIndex));
-    }
-    return resources;
-  })();
+  const initQuizQuestions = Array.isArray(initialData?.quizQuestions) && initialData.quizQuestions.length
+    ? initialData.quizQuestions.map(toQuizQuestion)
+    : initialData
+      ? [toQuizQuestion(initialData)]
+      : [];
 
   const [q, setQ] = useState(() => ({
     ...EMPTY_QUEST,
     ...(initialData || {}),
     solutionRequest: initSR,
     learnTopics:     initTopics,
-    learnResources:  initResources,
+    learnResources:  storedResources,
+    quizQuestions:   initQuizQuestions,
   }));
   const [saving, setSaving] = useState(false);
 
   const f = (field) => (e) => setQ(p => ({ ...p, [field]: e.target.value }));
 
   // ── Learn tab helpers ──────────────────────────────────────────────────────
-  const addTopic = () => setQ(p => {
-    const stepIndex = p.learnTopics.length + 1;
-    const hasVideo = p.learnResources.some(resource => canEmbedResource(resource) && Number(resource.stepIndex) === stepIndex);
-    return {
-      ...p,
-      learnTopics: [...p.learnTopics, { _id: uid(), content: '' }],
-      learnResources: hasVideo ? p.learnResources : [...p.learnResources, makeStepVideoPlaceholder(stepIndex)],
-    };
-  });
+  const addTopic = () => setQ(p => ({ ...p, learnTopics: [...p.learnTopics, { _id: uid(), content: '' }] }));
   const updateTopic = (idx, val) => setQ(p => { const t = [...p.learnTopics]; t[idx] = { ...t[idx], content: val }; return { ...p, learnTopics: t }; });
-  const deleteTopic = (idx) => setQ(p => {
-    const removedStepIndex = idx + 1;
-    return {
-      ...p,
-      learnTopics: p.learnTopics.filter((_, i) => i !== idx),
-      learnResources: p.learnResources
-        .filter(resource => Number(resource.stepIndex) !== removedStepIndex)
-        .map(resource => Number(resource.stepIndex) > removedStepIndex
-          ? { ...resource, stepIndex: Number(resource.stepIndex) - 1 }
-          : resource),
-    };
-  });
+  const deleteTopic = (idx) => setQ(p => ({ ...p, learnTopics: p.learnTopics.filter((_, i) => i !== idx) }));
 
   const addResource = () => setQ(p => ({ ...p, learnResources: [...p.learnResources, { _id: uid(), type: 'link', label: '', url: '' }] }));
-  const updateResource = (idx, key, val) => setQ(p => { const r = [...p.learnResources]; r[idx] = { ...r[idx], [key]: val, ...(key === 'url' ? { durationSeconds: 0 } : {}) }; return { ...p, learnResources: r }; });
+  const updateResource = (idx, key, val) => setQ(p => { const r = [...p.learnResources]; r[idx] = { ...r[idx], [key]: val }; return { ...p, learnResources: r }; });
   const deleteResource = (idx) => setQ(p => ({ ...p, learnResources: p.learnResources.filter((_, i) => i !== idx) }));
+  const addQuizQuestion = () => setQ(p => ({ ...p, quizQuestions: [...p.quizQuestions, toQuizQuestion()] }));
+  const updateQuizQuestion = (idx, key, val) => setQ(p => {
+    const quizQuestions = p.quizQuestions.map((question, index) => index === idx
+      ? { ...question, [key]: key === 'xp' ? Number(val) || 0 : val }
+      : question);
+    const first = quizQuestions[0] || toQuizQuestion();
+    return {
+      ...p,
+      quizQuestions,
+      ...first,
+      xp: quizQuestions.reduce((total, question) => total + (Number(question.xp) || 0), 0),
+    };
+  });
+  const deleteQuizQuestion = (idx) => setQ(p => {
+    const quizQuestions = p.quizQuestions.filter((_, index) => index !== idx);
+    const first = quizQuestions[0] || toQuizQuestion();
+    return {
+      ...p,
+      quizQuestions,
+      ...first,
+      xp: quizQuestions.reduce((total, question) => total + (Number(question.xp) || 0), 0),
+    };
+  });
 
   // Auto-find YouTube videos for a given title query
   const autoFindVideos = (query) => {
@@ -1453,32 +1444,27 @@ function QuestForm({ initialData, courseId, order = 0, weeks = [], onSave, onCan
 
   // ── Save ─────────────────────────────────────────────────────────────────
   const save = async () => {
-    if (!q.title.trim() || !q.scenario.trim() || !q.optionA || !q.optionB || !q.optionC || !q.optionD || !q.explanation) {
-      alert('All Quiz fields are required'); return;
+    if (!q.title.trim() || q.quizQuestions.length === 0 || q.quizQuestions.some(question =>
+      !question.scenario.trim() || !question.optionA.trim() || !question.optionB.trim()
+      || !question.optionC.trim() || !question.optionD.trim() || !question.explanation.trim())) {
+      alert('A title and all fields for at least one quiz question are required'); return;
     }
     setSaving(true);
     try {
-      for (const resource of q.learnResources) {
-        const validation = validateEmbeddableVideoResource(resource);
-        if (!validation.valid) {
-          throw new Error(`${resource.label || 'A video resource'}: ${validation.message}`);
-        }
-      }
+      const validation = validateQuestResourceChanges(q.learnResources, storedResources);
+      if (!validation.valid) throw new Error(validation.message);
       // Prepend solution request as a special first learnTopic
       const srEntry = q.solutionRequest?.trim()
         ? [{ content: q.solutionRequest.trim(), order: -1, isSolutionRequest: true }]
         : [];
       const payload = {
         ...q,
-        xp:             Number(q.xp) || 10,
+        ...q.quizQuestions[0],
+        xp:             q.quizQuestions.reduce((total, question) => total + (Number(question.xp) || 0), 0),
+        quizQuestions:  q.quizQuestions.map(toQuizQuestion),
         moduleId:       q.moduleId || null,
         learnTopics:    [...srEntry, ...q.learnTopics.map(({ content }, i) => ({ content, order: i }))],
-        learnResources: q.learnResources.map(({ type, label, url, stepIndex, isPlaceholder, durationSeconds }, i) => ({
-          type, label, url, order: i,
-          ...(stepIndex !== null && stepIndex !== undefined && Number.isInteger(Number(stepIndex)) ? { stepIndex: Number(stepIndex) } : {}),
-          ...(Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? { durationSeconds: Number(durationSeconds) } : {}),
-          ...(isPlaceholder ? { isPlaceholder: true } : {}),
-        })),
+        learnResources: q.learnResources.map(({ type, label, url }, i) => ({ type, label, url, order: i })),
       };
       const result = q.id
         ? await api.put(`/courses-api/quests/${q.id}`, payload)
@@ -1556,7 +1542,7 @@ function QuestForm({ initialData, courseId, order = 0, weeks = [], onSave, onCan
             <div className="flex items-center justify-between mb-2">
               <div>
                 <p className={`text-xs font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Resources</p>
-                <p className={`text-[10px] ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>YouTube and direct video lengths are measured during playback. Enter duration in seconds for Google Drive previews.</p>
+                <p className={`text-[10px] ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>Resources belong to this quest, not individual slides. Learners can move through them one at a time.</p>
               </div>
               <div className="flex items-center gap-2">
                 <button onClick={() => autoFindVideos(q.title || 'this topic')}
@@ -1575,20 +1561,23 @@ function QuestForm({ initialData, courseId, order = 0, weeks = [], onSave, onCan
                 <p className={`text-[11px] italic ${isLight ? 'text-slate-500' : 'text-slate-700'}`}>No resources yet.</p>
               )}
               {q.learnResources.map((r, i) => (
-                <div key={r._id || i} className="flex gap-2 items-center">
-                  <select value={r.type} onChange={e => updateResource(i, 'type', e.target.value)}
-                    className="rounded-lg px-2 py-1.5 text-xs focus:outline-none flex-shrink-0" style={{ ...inputStyle, width: '8rem' }}>
-                    {QUEST_RESOURCE_TYPES.map(t => <option key={t.id} value={t.id}>{t.icon} {t.label}</option>)}
-                  </select>
-                  <input value={r.label} onChange={e => updateResource(i, 'label', e.target.value)} placeholder="Display name"
-                    className="w-28 rounded-lg px-2 py-1.5 text-xs focus:outline-none flex-shrink-0" style={inputStyle} />
-                  <input value={r.url} onChange={e => updateResource(i, 'url', e.target.value)} placeholder="https://..."
-                    className="flex-1 rounded-lg px-2 py-1.5 text-xs font-mono focus:outline-none" style={inputStyle} />
-                  {(r.isPlaceholder || canEmbedResource(r)) && <input type="number" min="1" value={r.durationSeconds || ''}
-                    onChange={e => updateResource(i, 'durationSeconds', e.target.value ? Number(e.target.value) : 0)}
-                    placeholder="sec" title="Video duration in seconds" aria-label={`Video duration in seconds for ${r.label || `resource ${i + 1}`}`}
-                    className="w-16 rounded-lg px-2 py-1.5 text-xs focus:outline-none" style={inputStyle} />}
-                  <button onClick={() => deleteResource(i)} className="text-slate-700 hover:text-red-400 flex-shrink-0"><Trash2 size={13} /></button>
+                <div key={r._id || i}>
+                  <div className="flex gap-2 items-center">
+                    <select value={r.type} onChange={e => updateResource(i, 'type', e.target.value)}
+                      className="rounded-lg px-2 py-1.5 text-xs focus:outline-none flex-shrink-0" style={{ ...inputStyle, width: '8rem' }}>
+                      {QUEST_RESOURCE_TYPES.map(t => <option key={t.id} value={t.id}>{t.icon} {t.label}</option>)}
+                    </select>
+                    <input value={r.label} onChange={e => updateResource(i, 'label', e.target.value)} placeholder="Display name"
+                      className="w-28 rounded-lg px-2 py-1.5 text-xs focus:outline-none flex-shrink-0" style={inputStyle} />
+                    <input value={r.url} onChange={e => updateResource(i, 'url', e.target.value)} placeholder="https://..."
+                      className="flex-1 rounded-lg px-2 py-1.5 text-xs font-mono focus:outline-none" style={inputStyle} />
+                    <button onClick={() => deleteResource(i)} className="text-slate-700 hover:text-red-400 flex-shrink-0"><Trash2 size={13} /></button>
+                  </div>
+                  {!validateEmbeddableVideoResource(r).valid && (
+                    <p className="mt-1 ml-1 text-[10px] text-amber-400">
+                      Search-result or unsupported URLs cannot play inline. Existing links may remain unchanged; use a direct video URL or choose Link for a new search URL.
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -1599,39 +1588,58 @@ function QuestForm({ initialData, courseId, order = 0, weeks = [], onSave, onCan
       {/* ── Quiz tab ─────────────────────────────────────────────────────────── */}
       {activeTab === 'quiz' && (
         <div className="p-5">
-          <div className="grid sm:grid-cols-2 gap-3">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <p className={`text-xs font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Quiz Questions</p>
+              <p className={`text-[10px] ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>Add the questions learners will answer together in this quest.</p>
+            </div>
+            <button type="button" onClick={addQuizQuestion}
+              className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-400 border border-cyan-500/30 px-3 py-1.5 rounded-lg hover:bg-cyan-500/10 transition-all">
+              <Plus size={11} /> Add Question
+            </button>
+          </div>
+          {q.quizQuestions.map((question, questionIndex) => (
+          <div key={questionIndex} className="grid sm:grid-cols-2 gap-3 mb-5 rounded-xl border border-white/10 p-4">
+            <div className="sm:col-span-2 flex items-center justify-between">
+              <p className={`text-xs font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Question {questionIndex + 1}</p>
+              <button type="button" onClick={() => deleteQuizQuestion(questionIndex)} className="text-slate-500 hover:text-red-400" aria-label={`Remove question ${questionIndex + 1}`}><Trash2 size={13} /></button>
+            </div>
             <div className="sm:col-span-2">
               <label className={`text-[10px] font-bold uppercase tracking-widest block mb-1 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>Scenario / Question *</label>
-              <textarea value={q.scenario} onChange={f('scenario')} rows={3}
+              <textarea value={question.scenario} onChange={e => updateQuizQuestion(questionIndex, 'scenario', e.target.value)} rows={3}
                 placeholder="You are a system administrator and a user reports that they cannot connect to the VPN. Which SSL command would you run first?"
                 className="w-full rounded-xl px-3 py-2 text-sm resize-none focus:outline-none" style={inputStyle} />
             </div>
             {['A','B','C','D'].map(letter => (
               <div key={letter}>
                 <label className={`text-[10px] font-bold uppercase tracking-widest block mb-1 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>Option {letter} *</label>
-                <input value={q[`option${letter}`]} onChange={f(`option${letter}`)} placeholder={`Answer ${letter}`}
+                <input value={question[`option${letter}`]} onChange={e => updateQuizQuestion(questionIndex, `option${letter}`, e.target.value)} placeholder={`Answer ${letter}`}
                   className="w-full rounded-xl px-3 py-2 text-sm focus:outline-none" style={inputStyle} />
               </div>
             ))}
             <div>
               <label className={`text-[10px] font-bold uppercase tracking-widest block mb-1 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>Correct Answer *</label>
-              <select value={q.correct} onChange={f('correct')}
+              <select value={question.correct} onChange={e => updateQuizQuestion(questionIndex, 'correct', e.target.value)}
                 className="w-full rounded-xl px-3 py-2 text-sm focus:outline-none" style={inputStyle}>
                 {CORRECT_OPTIONS.map(o => <option key={o} value={o}>Option {o}</option>)}
               </select>
             </div>
             <div>
               <label className={`text-[10px] font-bold uppercase tracking-widest block mb-1 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>XP Value</label>
-              <input type="number" value={q.xp} onChange={f('xp')} min={1} max={100}
+              <input type="number" value={question.xp} onChange={e => updateQuizQuestion(questionIndex, 'xp', e.target.value)} min={1} max={100}
                 className="w-full rounded-xl px-3 py-2 text-sm focus:outline-none" style={inputStyle} />
             </div>
             <div className="sm:col-span-2">
               <label className={`text-[10px] font-bold uppercase tracking-widest block mb-1 ${isLight ? 'text-slate-700' : 'text-slate-600'}`}>Expert Explanation *</label>
-              <textarea value={q.explanation} onChange={f('explanation')} rows={3}
+              <textarea value={question.explanation} onChange={e => updateQuizQuestion(questionIndex, 'explanation', e.target.value)} rows={3}
                 placeholder="Explain why this answer is correct, referencing official documentation or best practices..."
                 className="w-full rounded-xl px-3 py-2 text-sm resize-none focus:outline-none" style={inputStyle} />
             </div>
           </div>
+          ))}
+          {q.quizQuestions.length === 0 && (
+            <p className={`text-xs italic ${isLight ? 'text-slate-500' : 'text-slate-600'}`}>No quiz questions yet. Add at least one before saving.</p>
+          )}
         </div>
       )}
 
@@ -1707,7 +1715,7 @@ function QuestEditorPanel({ course, weeks, accent }) {
       </div>
 
       <p className={`text-xs mb-5 ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>
-        Scenario-based questions that learners answer to earn XP. Each quest has 4 options (A–D), one correct answer, and an expert explanation.
+        Quests include one or more scenario-based questions, each with four options (A–D), one correct answer, and an expert explanation.
       </p>
 
       {addingQuest && (
@@ -1742,7 +1750,7 @@ function QuestEditorPanel({ course, weeks, accent }) {
                         📖 {Array.isArray(q.learnTopics) ? q.learnTopics.length : 0}s {Array.isArray(q.learnResources) ? q.learnResources.length : 0}r
                       </span>
                     )}
-                    <span className={`text-[10px] ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>✓ {q.correct} · {q.xp} XP</span>
+                    <span className={`text-[10px] ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>{q.quizQuestions?.length || 1} questions · {q.xp} XP</span>
                   </div>
                   {course.slug !== 'ai-quest' && <div className="flex flex-shrink-0 items-center gap-1">
                     <button type="button" onClick={() => moveQuest(i, -1)} disabled={i === 0 || reordering} title="Move quest up" aria-label={`Move ${q.title} up`}

@@ -8,6 +8,8 @@ import { prisma } from '../lib/prisma.js';
 import { createDatabaseBackup } from '../lib/dbBackup.js';
 import { getDeploymentStatus, getRollbackPreview, getUpgradePreview, startRollback, startUpgrade } from '../lib/deployment.js';
 import { requireRole } from '../middleware/requireRole.js';
+import { upsertOktaManager } from '../lib/oktaProfiles.js';
+import { APP_ROLES } from '../lib/roles.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = join(__dirname, '../../data/oidc-config.json');
@@ -28,6 +30,7 @@ function writeOidcConfig(data: Record<string, unknown>): void {
 export const adminRouter = Router();
 
 adminRouter.use(requireRole('ADMIN'));
+adminRouter.get('/roles', (_req, res) => { res.json(APP_ROLES); });
 
 const LOCAL_DEPLOYMENT_BASELINE = '6';
 
@@ -122,7 +125,7 @@ adminRouter.post('/users/:id/managers', async (req, res) => {
 });
 
 const updateUserSchema = z.object({
-  role: z.enum(['ADMIN', 'MANAGER', 'USER']).optional(),
+  role: z.enum(['ADMIN', 'MANAGER', 'MODERATOR', 'USER']).optional(),
   managerEmail: z.string().email().nullable().optional(),
   name: z.string().min(1).optional(),
 });
@@ -173,7 +176,7 @@ adminRouter.patch('/users/:id', async (req, res) => {
 const createUserSchema = z.object({
   email: z.string().email(),
   name: z.string().min(1),
-  role: z.enum(['ADMIN', 'MANAGER', 'USER']).default('USER'),
+  role: z.enum(['ADMIN', 'MANAGER', 'MODERATOR', 'USER']).default('USER'),
   managerEmail: z.string().email().optional(),
 });
 
@@ -206,7 +209,7 @@ const createLocalUserSchema = z.object({
   email:    z.string().min(1),
   name:     z.string().min(1),
   password: z.string().min(6, 'Password must be at least 6 characters'),
-  role:     z.enum(['ADMIN', 'MANAGER', 'USER']).default('USER'),
+  role:     z.enum(['ADMIN', 'MANAGER', 'MODERATOR', 'USER']).default('USER'),
 });
 
 const transferOktaUsersSchema = z.object({
@@ -320,7 +323,7 @@ adminRouter.post('/users/sync-okta-managers', async (_req, res) => {
   const orgUrl = issuer.replace(/\/oauth2.*$/, '').replace(/\/$/, '');
   if (!orgUrl) return res.status(400).json({ error: 'Okta issuer not configured' });
 
-  const oktaUsers = await (prisma.user as any).findMany({
+  const oktaUsers = await prisma.user.findMany({
     where: { oktaSub: { not: null } },
   });
 
@@ -333,28 +336,15 @@ adminRouter.post('/users/sync-okta-managers', async (_req, res) => {
         headers: { Authorization: `SSWS ${apiToken}`, Accept: 'application/json' },
       });
       if (r.ok) {
-        const mgr = await r.json() as Record<string, any>;
-        const mgrEmail = (mgr.profile?.email || mgr.profile?.login || '').toLowerCase();
-        const mgrName  = mgr.profile?.displayName || mgr.profile?.firstName
-          ? `${mgr.profile?.firstName || ''} ${mgr.profile?.lastName || ''}`.trim()
-          : mgrEmail;
-        if (mgrEmail) {
-          const manager = await (prisma.user as any).upsert({
-            where:  { email: mgrEmail },
-            update: { role: 'MANAGER', ...(mgrName ? { name: mgrName } : {}) },
-            create: { email: mgrEmail, name: mgrName || mgrEmail, role: 'MANAGER' },
-          });
-          await (prisma.user as any).update({ where: { id: user.id }, data: { managerId: manager.id } });
-          await (prisma.userManager as any).upsert({
-            where:  { userId_managerId: { userId: user.id, managerId: manager.id } },
-            update: {},
-            create: { userId: user.id, managerId: manager.id },
-          });
-          results.push({ email: user.email, managerEmail: mgrEmail, status: 'assigned' });
-          console.log(`[admin] sync: ${user.email} → manager: ${mgrEmail}`);
-        } else {
-          results.push({ email: user.email, status: 'no-manager' });
-        }
+        const manager = await upsertOktaManager(await r.json());
+        await prisma.user.update({ where: { id: user.id }, data: { managerId: manager.id } });
+        await prisma.userManager.upsert({
+          where:  { userId_managerId: { userId: user.id, managerId: manager.id } },
+          update: {},
+          create: { userId: user.id, managerId: manager.id },
+        });
+        results.push({ email: user.email, managerEmail: manager.email, status: 'assigned' });
+        console.log(`[admin] sync: ${user.email} → manager: ${manager.email}`);
       } else if (r.status === 404) {
         results.push({ email: user.email, status: 'no-manager-in-okta' });
       } else {
@@ -363,6 +353,7 @@ adminRouter.post('/users/sync-okta-managers', async (_req, res) => {
         results.push({ email: user.email, status: 'okta-error', detail: errText.slice(0, 200) });
       }
     } catch (err) {
+      console.error(`[admin] manager sync failed for ${user.email}:`, err);
       results.push({ email: user.email, status: 'error', detail: String(err) });
     }
   }

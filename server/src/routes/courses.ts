@@ -4,44 +4,9 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { createDatabaseBackup } from '../lib/dbBackup.js';
 import { requireRole } from '../middleware/requireRole.js';
+import { withDefaultQuestVideo } from '../lib/questResourceDefaults.js';
 
 export const coursesRouter = Router();
-const DEFAULT_STEP_VIDEO_URL = 'https://drive.google.com/file/d/1-ms4MaOTQun3OpJz6R6jdXg36pgmhyLx/view?usp=vids_web';
-
-function isPlayableCourseVideo(resource: any) {
-  const url = String(resource?.url || '').trim();
-  return /(?:youtube\.com|youtu\.be|drive\.google\.com\/file\/d\/)|\.(?:mp4|webm|ogg)(?:$|\?)/i.test(url);
-}
-
-function withStepVideoPlaceholders(learnTopics: any, learnResources: any) {
-  const resources = Array.isArray(learnResources) ? [...learnResources] : [];
-  const topics = Array.isArray(learnTopics)
-    ? learnTopics.filter((topic: any) => !topic?.isSolutionRequest && String(typeof topic === 'string' ? topic : topic?.content ?? topic?.text ?? '').trim())
-    : [];
-  const stepCount = topics.length + 1;
-  const playable = resources.filter(isPlayableCourseVideo);
-  const assignedSteps = new Set<number>();
-  playable.forEach((resource: any) => {
-    const stepIndex = Number(resource.stepIndex);
-    if (resource.stepIndex !== null && resource.stepIndex !== undefined && Number.isInteger(stepIndex) && stepIndex >= 0) assignedSteps.add(stepIndex);
-  });
-  const legacyVideos = playable.filter((resource: any) => resource.stepIndex === null || resource.stepIndex === undefined || !Number.isInteger(Number(resource.stepIndex)));
-  const firstTopicStep = topics.length ? 1 : 0;
-  legacyVideos.forEach((_resource: any, index: number) => assignedSteps.add(firstTopicStep + index));
-  for (let stepIndex = 0; stepIndex < stepCount; stepIndex += 1) {
-    if (assignedSteps.has(stepIndex)) continue;
-    resources.push({
-      type: 'youtube',
-      label: `Placeholder video · Step ${stepIndex + 1}`,
-      url: DEFAULT_STEP_VIDEO_URL,
-      durationSeconds: 981,
-      order: resources.length,
-      stepIndex,
-      isPlaceholder: true,
-    });
-  }
-  return resources;
-}
 
 const moderatorSettingKey = (slug: string) => `course.moderators.${slug}`;
 const categorySettingKey = (courseId: string) => `course.category.${courseId}`;
@@ -74,6 +39,18 @@ function uniqueCourseQuests(quests: any[]) {
           ? normalizeText(resource)
           : { type: normalizeText(resource?.type), label: normalizeText(resource?.label ?? resource?.title), url: normalizeText(resource?.url) })
         : quest.learnResources ?? null,
+      quizQuestions: Array.isArray(quest.quizQuestions)
+        ? quest.quizQuestions.map((question: any) => ({
+          scenario: normalizeText(question?.scenario),
+          optionA: normalizeText(question?.optionA),
+          optionB: normalizeText(question?.optionB),
+          optionC: normalizeText(question?.optionC),
+          optionD: normalizeText(question?.optionD),
+          correct: normalizeText(question?.correct),
+          explanation: normalizeText(question?.explanation),
+          xp: Number(question?.xp ?? 0),
+        }))
+        : quest.quizQuestions ?? null,
     });
     if (seen.has(key)) return false;
     seen.add(key);
@@ -653,7 +630,7 @@ coursesRouter.get('/quests/:id', async (req, res) => {
 // POST create quest (ADMIN or assigned moderator)
 coursesRouter.post('/:courseId/quests', async (req, res) => {
   if (!(await ensureCourseEditor(req, res, await getCourseSlugById(req.params.courseId)))) return;
-  const { title, scenario, optionA, optionB, optionC, optionD, correct, explanation, xp, moduleId, order, learnTopics, learnResources } = req.body;
+  const { title, scenario, optionA, optionB, optionC, optionD, correct, explanation, xp, moduleId, order, learnTopics, learnResources, quizQuestions } = req.body;
   if (!title || !scenario || !optionA || !optionB || !optionC || !optionD || !correct || !explanation) {
     return res.status(400).json({ error: 'All quest fields are required' });
   }
@@ -667,9 +644,8 @@ coursesRouter.post('/:courseId/quests', async (req, res) => {
       xp:             Number(xp    ?? 10),
       order:          Number(order ?? 0),
       learnTopics:    learnTopics    ?? null,
-      learnResources: moduleId && !Array.isArray(learnResources)
-        ? null
-        : withStepVideoPlaceholders(learnTopics, learnResources),
+      learnResources: withDefaultQuestVideo(Array.isArray(learnResources) ? learnResources : []),
+      quizQuestions: Array.isArray(quizQuestions) ? quizQuestions : null,
     },
   });
   res.json(q);
@@ -678,7 +654,7 @@ coursesRouter.post('/:courseId/quests', async (req, res) => {
 // PUT update quest (ADMIN or assigned moderator)
 coursesRouter.put('/quests/:id', async (req, res) => {
   if (!(await ensureCourseEditor(req, res, await getCourseSlugByQuestId(req.params.id)))) return;
-  const { title, scenario, optionA, optionB, optionC, optionD, correct, explanation, xp, moduleId, order, learnTopics, learnResources } = req.body;
+  const { title, scenario, optionA, optionB, optionC, optionD, correct, explanation, xp, moduleId, order, learnTopics, learnResources, quizQuestions } = req.body;
   const data: any = {};
   if (title          !== undefined) data.title          = title;
   if (scenario       !== undefined) data.scenario       = scenario;
@@ -692,7 +668,8 @@ coursesRouter.put('/quests/:id', async (req, res) => {
   if (moduleId       !== undefined) data.moduleId       = moduleId || null;
   if (order          !== undefined) data.order          = Number(order);
   if (learnTopics    !== undefined) data.learnTopics    = learnTopics    ?? null;
-  if (learnResources !== undefined) data.learnResources = withStepVideoPlaceholders(learnTopics, learnResources);
+  if (learnResources !== undefined) data.learnResources = Array.isArray(learnResources) ? learnResources : null;
+  if (quizQuestions !== undefined) data.quizQuestions = Array.isArray(quizQuestions) ? quizQuestions : null;
   const q = await (prisma as any).courseQuest.update({ where: { id: req.params.id }, data });
   res.json(q);
 });

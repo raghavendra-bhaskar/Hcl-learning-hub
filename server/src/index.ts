@@ -19,6 +19,7 @@ import { learningPathsRouter } from './routes/learningPaths.js';
 import { prisma } from './lib/prisma.js';
 import { PLATFORM_LEARNING_PATHS } from './seed/platformLearningPaths.js';
 import { getPlatformCourseQuests } from './seed/platformCourseQuests.js';
+import { withDefaultQuestVideo } from './lib/questResourceDefaults.js';
 import { PROCESS_APPLICATIONS } from './seed/processApplications.js';
 
 const PROCESS_DOCUMENTS = JSON.parse(readFileSync(new URL('./seed/processDocuments.json', import.meta.url), 'utf8'));
@@ -155,9 +156,12 @@ async function seedPlatformCourses() {
 
             if (mod.resources.length) {
               await (prisma as any).courseResource.createMany({
-                data: mod.resources.map((resource, resourceIndex) => ({
-                  moduleId: createdModule.id,
+                data: withDefaultQuestVideo(mod.resources.map((resource, resourceIndex) => ({
+                  ...resource,
                   order: resourceIndex,
+                }))).map((resource) => ({
+                  moduleId: createdModule.id,
+                  order: resource.order,
                   label: resource.label,
                   type: resource.type,
                   url: resource.url || '',
@@ -177,6 +181,7 @@ async function seedPlatformCourses() {
           data: seedQuests.map((quest) => ({
             courseId: course.id,
             moduleId: null,
+            pathId: quest.pathId || null,
             title: quest.title,
             scenario: quest.scenario,
             optionA: quest.optionA,
@@ -189,6 +194,7 @@ async function seedPlatformCourses() {
             order: quest.order,
             learnTopics: quest.learnTopics,
             learnResources: quest.learnResources,
+            quizQuestions: quest.quizQuestions,
           })),
         });
         console.log(`[seed] created quest content for: ${c.title}`);

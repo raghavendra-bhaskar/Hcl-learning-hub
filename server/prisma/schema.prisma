@@ -13,6 +13,7 @@ datasource db {
 enum Role {
   ADMIN
   MANAGER
+  MODERATOR
   USER
 }
 
@@ -61,6 +62,8 @@ model Progress {
   score          Int
   totalQuestions Int
   xpEarned       Int
+  completedResources String[] @default([])
+  correctAnswers     Int[]    @default([])
   completedAt    DateTime @default(now())
 
   @@unique([userId, module, questId])
@@ -112,6 +115,7 @@ model CourseQuest {
   course         Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
   moduleId       String?
   module         CourseModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  pathId         String?
   order          Int           @default(0)
   title          String
   scenario       String
@@ -124,6 +128,7 @@ model CourseQuest {
   xp             Int           @default(10)
   learnTopics    Json?         // [{content: string, order: number}]
   learnResources Json?         // [{type: string, label: string, url: string}]
+  quizQuestions  Json?         // [{scenario, optionA, optionB, optionC, optionD, correct, explanation, xp}]
   createdAt      DateTime      @default(now())
   @@index([courseId])
   @@index([moduleId])

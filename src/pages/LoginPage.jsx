@@ -101,7 +101,7 @@ function DeskLamp({ on, onToggle }) {
   return (
     <div
       onClick={handleClick}
-      title={on ? 'Click to turn off' : 'Pull to turn on'}
+      title={on ? 'Click to turn off' : 'click to turn on'}
       style={{ cursor: 'pointer', userSelect: 'none', position: 'relative' }}
     >
       {/* Ambient floor glow */}
@@ -394,7 +394,7 @@ export default function LoginPage() {
           </div>
 
           <p style={{ textAlign: 'center', color: '#334155', fontSize: 12, marginTop: 24, lineHeight: 1.6 }}>
-            Covering AI, Kubernetes, AWS, GCP, Azure, OpenShift, MCP, Observability &amp; DevOps Loop.
+            Covering Technology , Product  &amp; Process for HCL SW L2 .
           </p>
         </div>
       </div>

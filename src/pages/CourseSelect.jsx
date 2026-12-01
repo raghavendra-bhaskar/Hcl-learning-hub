@@ -7,6 +7,7 @@ import { api } from '../lib/api.js';
 import { QUESTS } from '../data/index.js';
 import AvatarDisplay from '../components/AvatarDisplay.jsx';
 import HCLSoftwareWordmark from '../components/HCLSoftwareWordmark.jsx';
+import { getCourseProgress, getQuestQuizProgress } from '../lib/courseProgress.js';
 
 // This page is the Course Hub for the entire learning platform.
 // It combines hard-coded flagship courses (AI Quest and DevOps Loop) with
@@ -253,6 +254,7 @@ function CourseCard({ course, isAdmin, isLight, dragId, dragOverId, onDragStart,
               style={{ background: categoryMeta.bg, color: categoryMeta.color, border: `1px solid ${categoryMeta.border}` }}>
               {categoryMeta.label}
             </span>
+            {!isLive && <span className="text-[10px] px-2.5 py-0.5 rounded-full font-bold border border-amber-400/30 text-amber-500">Coming soon</span>}
           </div>
           <div className="flex items-start gap-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -308,8 +310,9 @@ function CourseCard({ course, isAdmin, isLight, dragId, dragOverId, onDragStart,
           <ChevronRight size={15} style={{ color: boxAccent }} className="group-hover:translate-x-1 transition-transform" />
         </div>
         <button
+          disabled={!isLive}
           onClick={event => { event.stopPropagation(); onEnroll({ ...course, accentColor: boxAccent }); }}
-          className="mt-3 w-full text-[10px] font-bold py-2 rounded-lg transition-all hover:opacity-90"
+          className="mt-3 w-full text-[10px] font-bold py-2 rounded-lg transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
           style={{ background: isLight ? 'rgba(124,58,237,0.08)' : 'rgba(124,58,237,0.12)', color: '#7c3aed', border: '1px solid rgba(124,58,237,0.22)' }}>
           + Add to Learning Path
         </button>
@@ -321,6 +324,7 @@ function CourseCard({ course, isAdmin, isLight, dragId, dragOverId, onDragStart,
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-bold" style={{ color: boxAccent }}>{course.badge || 'Course Track'}</span>
           <button
+            disabled={!isLive}
             onClick={event => { event.stopPropagation(); onEnroll({ ...course, accentColor: boxAccent }); }}
             className="text-[10px] font-bold px-2.5 py-1 rounded-lg"
             style={{ background: isLight ? 'rgba(124,58,237,0.08)' : 'rgba(124,58,237,0.12)', color: '#7c3aed', border: '1px solid rgba(124,58,237,0.2)' }}>
@@ -359,7 +363,11 @@ export default function CourseSelect() {
   const [filterOpen, setFilterOpen] = useState(false);
   const [myLearningOpen, setMyLearningOpen] = useState(false);
   const [courseQuestMap, setCourseQuestMap] = useState({});
+  const [courseProgressDetails, setCourseProgressDetails] = useState({});
+  const [courseProgressError, setCourseProgressError] = useState('');
+  const requestedProgressCourses = useRef(new Set());
   const [courseFilter, setCourseFilter] = useState('all');
+  const [visibleStatuses, setVisibleStatuses] = useState({ live: true, 'coming-soon': true });
   const [courseSearch, setCourseSearch] = useState('');
   const [processSearch, setProcessSearch] = useState('');
   const [dragOverId, setDragOverId] = useState(null);
@@ -501,12 +509,12 @@ export default function CourseSelect() {
     .map(course => ({ ...course, searchScore: scoreSearch(course) }))
     .filter(course => course.searchScore > 0
       && matchesFilter(course.category)
-      && (course.status === 'live' || isAdmin || course.canEdit))
+      && (visibleStatuses[course.status] ?? (isAdmin || course.canEdit)))
     .sort((a, b) => categoryPriority(a.category) - categoryPriority(b.category)
       || statusPriority(a.status) - statusPriority(b.status)
       || b.searchScore - a.searchScore
       || (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
-      || a.title.localeCompare(b.title)), [allCourses, courseSearch, courseFilter, isAdmin]);
+      || a.title.localeCompare(b.title)), [allCourses, courseSearch, courseFilter, visibleStatuses, isAdmin]);
 
   const visibleProcessDocs = useMemo(() => {
     const normalize = (value) => String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -561,14 +569,16 @@ export default function CourseSelect() {
     const dbCoursesWithProgress = allCourses.filter(course => course.source === 'db' && Object.keys(courseCompletedQuests?.[course.slug || course.id] || {}).length > 0);
     dbCoursesWithProgress.forEach((course) => {
       const courseKey = course.slug || course.id;
-      if (courseQuestMap[courseKey]) return;
-      api.get(`/courses-api/${course.id}/quests`).then(data => {
+      if (requestedProgressCourses.current.has(courseKey)) return;
+      requestedProgressCourses.current.add(courseKey);
+      Promise.all([api.get(`/courses-api/${courseKey}`), api.get(`/courses-api/${course.id}/quests`)]).then(([details, data]) => {
+        setCourseProgressDetails(previous => ({ ...previous, [courseKey]: details }));
         setCourseQuestMap(previous => ({
           ...previous,
           [courseKey]: Array.isArray(data) ? [...data].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)) : [],
         }));
-      }).catch(() => {
-        setCourseQuestMap(previous => ({ ...previous, [courseKey]: [] }));
+      }).catch(error => {
+        setCourseProgressError(`Could not load course progress: ${error.message}`);
       });
     });
   }, [allCourses, courseCompletedQuests, courseQuestMap]);
@@ -581,30 +591,42 @@ export default function CourseSelect() {
         : courseKey === 'devops-loop'
         ? { ...(devopsCompletedQuests || {}), ...(courseCompletedQuests?.[courseKey] || {}) }
         : (courseCompletedQuests?.[courseKey] || {});
-      const completed = Object.keys(progressMap || {}).length;
+      const courseQuests = courseQuestMap[courseKey];
+      const summary = course.source === 'db' && courseQuests && courseProgressDetails[courseKey]
+        ? getCourseProgress(courseProgressDetails[courseKey], courseQuests, progressMap) : null;
+      const completed = course.source === 'db' ? summary?.completedQuests || 0 : Object.keys(progressMap).length;
       const completionTimes = Object.values(progressMap || {}).map(item => item?.completedAt || 0);
       const latest = completionTimes.length ? Math.max(...completionTimes) : 0;
-      const total = course.totalQuests || null;
-      const percentage = total ? Math.min(100, Math.round((completed / total) * 100)) : null;
-      const stage = total && completed >= total ? 'Completed' : 'In Progress';
-      const progressText = total
-        ? `${completed} / ${total} quests done · ${percentage}% complete`
+      const total = course.source === 'db' ? courseQuests?.length : course.totalQuests || null;
+      const percentage = summary?.percentage ?? (course.source === 'db' ? null : total ? Math.min(100, Math.round((completed / total) * 100)) : null);
+      const stage = percentage === 100 ? 'Completed' : 'In Progress';
+      const progressText = summary
+        ? `${percentage}% complete · ${summary.completedResources}/${summary.totalResources} resources · ${summary.correctQuestions}/${summary.totalQuestions} quiz answers correct`
+        : course.source === 'db' ? courseProgressError ? 'Progress unavailable - reload to retry' : 'Loading course progress...'
+        : total ? `${completed} / ${total} quests done · ${percentage}% complete`
         : `${completed} quest${completed === 1 ? '' : 's'} done`;
-      return { ...course, completed, latest, total, percentage, stage, progressText, progressMap };
+      const hasActivity = course.source !== 'db' ? Object.keys(progressMap).length > 0
+        : Object.values(progressMap).some(progress =>
+          Number(progress.score) > 0 || progress.completedResources?.length || progress.correctAnswers?.length);
+      return { ...course, completed, latest, total, percentage, stage, progressText, progressMap, hasActivity };
     });
 
     return entries
-      .filter(course => course.completed > 0)
+      .filter(course => course.hasActivity)
       .sort((a, b) => b.latest - a.latest
         || a.title.localeCompare(b.title))
       .slice(0, 5);
-  }, [allCourses, completedQuests, devopsCompletedQuests, courseCompletedQuests]);
+  }, [allCourses, completedQuests, devopsCompletedQuests, courseCompletedQuests, courseQuestMap, courseProgressDetails, courseProgressError]);
 
   const currentLearning = myLearning[0] || null;
   const pathLearning = useMemo(() => learningPaths.map(path => {
     const items = (path.items || []).filter(item => item.type !== 'section');
-    const isQuestComplete = (questId) => Boolean(completedQuests?.[questId] || devopsCompletedQuests?.[questId])
-      || Object.values(courseCompletedQuests || {}).some(progress => Boolean(progress?.[questId]));
+    const isQuestComplete = (questId) => {
+      const quest = Object.values(pathQuestMap).flat().find(candidate => candidate.id === questId);
+      if (quest) return Object.values(courseCompletedQuests || {}).some(progress => getQuestQuizProgress(quest, progress).complete);
+      return [completedQuests?.[questId], devopsCompletedQuests?.[questId], ...Object.values(courseCompletedQuests || {}).map(progress => progress?.[questId])]
+        .some(progress => progress && Number(progress.score) >= (Number(progress.totalQuestions) || 1));
+    };
     const isItemComplete = (item) => {
       if (item.type === 'quest') return isQuestComplete(item.refId);
       const relatedQuests = item.type === 'module'
@@ -836,6 +858,27 @@ export default function CourseSelect() {
               )}
             </div>
 
+            {courseFilter !== 'process' && (
+              <div role="group" aria-label="Course availability" className={`flex items-center gap-1 rounded-xl border p-1 ${isLight ? 'border-slate-300 bg-white' : 'border-white/10 bg-white/[0.03]'}`}>
+                {[
+                  { status: 'live', label: 'Live' },
+                  { status: 'coming-soon', label: 'Coming Soon' },
+                ].map(({ status, label }) => (
+                  <button
+                    key={status}
+                    type="button"
+                    aria-pressed={visibleStatuses[status]}
+                    onClick={() => setVisibleStatuses(previous => ({ ...previous, [status]: !previous[status] }))}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${visibleStatuses[status]
+                      ? isLight ? 'bg-cyan-100 text-cyan-900' : 'bg-cyan-500/20 text-cyan-200'
+                      : isLight ? 'text-slate-400 hover:text-slate-600' : 'text-slate-500 hover:text-slate-300'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="relative" ref={profileRef}>
               <button onClick={() => setProfileOpen(open => !open)} className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all ${isLight ? 'text-slate-700 hover:text-slate-900' : 'text-slate-300 hover:text-white'}`} style={{ border: isLight ? '1px solid rgba(100,116,139,0.3)' : '1px solid rgba(255,255,255,0.07)', background: isLight ? lightPanel : 'rgba(255,255,255,0.03)' }}>
                 {avatar ? <AvatarDisplay avatar={avatar} size="xs" /> : <UserCircle size={18} className={isLight ? 'text-slate-500' : 'text-slate-400'} />}
@@ -933,8 +976,14 @@ export default function CourseSelect() {
                 {totalVisibleCount === 0 && courseFilter !== 'process' && (
                   <div className="sm:col-span-2 xl:col-span-3 2xl:col-span-4 rounded-2xl p-10 text-center border border-dashed" style={{ borderColor: isLight ? 'rgba(71,85,105,0.28)' : 'rgba(255,255,255,0.08)', background: isLight ? 'rgba(148,163,184,0.16)' : 'transparent' }}>
                     <Search size={24} className="text-slate-400 mx-auto mb-3" />
-                    <p className="text-slate-500 text-sm">No courses match "<span className={isLight ? 'text-slate-700' : 'text-slate-300'}>{courseSearch}</span>"</p>
-                    <button onClick={() => setCourseSearch('')} className="text-xs text-cyan-500 hover:text-cyan-400 mt-2">Clear search</button>
+                    <p className="text-slate-500 text-sm">
+                      {!visibleStatuses.live && !visibleStatuses['coming-soon']
+                        ? 'Select Live or Coming Soon to show courses.'
+                        : courseSearch
+                          ? <>No courses match "<span className={isLight ? 'text-slate-700' : 'text-slate-300'}>{courseSearch}</span>"</>
+                          : 'No courses match the selected filters.'}
+                    </p>
+                    {courseSearch && <button onClick={() => setCourseSearch('')} className="text-xs text-cyan-500 hover:text-cyan-400 mt-2">Clear search</button>}
                   </div>
                 )}
               </div>

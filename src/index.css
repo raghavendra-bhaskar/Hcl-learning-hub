@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: dark;
   --star-color: #ffffff;
   /* ── Dark mode tokens (default) ──────────────────────────── */
   --bg-canvas:      #030a14;
@@ -25,6 +26,7 @@
 }
 
 [data-theme='light'] {
+  color-scheme: light;
   --bg-canvas:      #f0f4f8;
   --bg-soft:        rgba(255,255,255,0.95);
   --panel:          rgba(255,255,255,0.92);
@@ -62,6 +64,11 @@ body {
 body[data-theme='light'] {
   background-color: #f0f4f8;
   color: #0f172a;
+}
+
+select option {
+  background-color: var(--panel-solid);
+  color: var(--c-text);
 }
 
 /* Scrollbar */

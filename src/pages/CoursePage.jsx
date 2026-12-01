@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ChevronRight, Star, ArrowLeft, Pencil, BookOpen, Target, Clock } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { useAppStore } from '../App.jsx';
+import { getCourseProgress, getQuestQuizProgress } from '../lib/courseProgress.js';
 
 function getDifficulty(xp) {
   if (xp < 150) return { label: 'Beginner', color: '#10b981' };
@@ -15,6 +16,10 @@ function getTime(xp) {
   if (xp < 200) return '10 min';
   if (xp < 250) return '12 min';
   return '14 min';
+}
+
+function isQuestCompleted(quest, completedMap) {
+  return getQuestQuizProgress(quest, completedMap).complete;
 }
 
 function cleanDisplayTitle(value, fallback = '') {
@@ -45,6 +50,9 @@ function QuestCard({ quest, index, slug, navigate, accent, isLight, isCompleted 
   const time = getTime(quest.xp);
   const questTitle = cleanDisplayTitle(quest.title, `Quest ${index + 1}`);
   const questSymbol = getQuestSymbol(questTitle, index);
+  const questionCount = Array.isArray(quest.quizQuestions) && quest.quizQuestions.length
+    ? quest.quizQuestions.length
+    : 1;
 
   return (
     <div className="glass-card rounded-2xl overflow-hidden flex flex-col border transition-all group hover:-translate-y-0.5"
@@ -76,8 +84,11 @@ function QuestCard({ quest, index, slug, navigate, accent, isLight, isCompleted 
           <span className={`flex items-center gap-1 text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
             <Clock size={10} /> {time}
           </span>
+          <span className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>
+            {questionCount} {questionCount === 1 ? 'question' : 'questions'}
+          </span>
           <span className="text-[10px] font-bold ml-auto" style={{ color: accent }}>⚡ {quest.xp} XP</span>
-          {isCompleted && <span className="text-[10px] font-bold text-emerald-500">Completed</span>}
+          {isCompleted && <span className="text-[10px] font-bold text-emerald-500">Quiz completed</span>}
         </div>
       </div>
 
@@ -145,7 +156,8 @@ export default function CoursePage() {
   const weekCount   = course.weeks?.length || 0;
   const questCount  = quests.length || course._count?.quests || 0;
   const completedMap = courseCompletedQuests?.[slug] || {};
-  const completedTotal = quests.filter(quest => completedMap[quest.id]).length;
+  const completedTotal = quests.filter(quest => isQuestCompleted(quest, completedMap)).length;
+  const progress = getCourseProgress(course, quests, completedMap);
   const heroTitleClass = course.title.length > 24
     ? 'font-orbitron text-xl md:text-3xl font-black mb-5 animate-slide-up leading-[0.98]'
     : 'font-orbitron text-2xl md:text-4xl font-black mb-5 animate-slide-up';
@@ -204,7 +216,7 @@ export default function CoursePage() {
             {weekCount} Week{weekCount !== 1 ? 's' : ''} · {moduleCount} Module{moduleCount !== 1 ? 's' : ''} · {questCount} Quest{questCount !== 1 ? 's' : ''}
           </p>
           <p className="text-slate-500 text-sm">
-            {completedTotal}/{questCount} quest{questCount !== 1 ? 's' : ''} completed
+            {progress.percentage}% course complete · {progress.completedResources}/{progress.totalResources} resources · {progress.correctQuestions}/{progress.totalQuestions} quiz answers correct
           </p>
         </div>
       </section>
@@ -272,7 +284,7 @@ export default function CoursePage() {
               </h2>
               <p className={`text-sm mt-2 ${isLight ? 'text-slate-700' : 'text-slate-500'}`}>
                 {questCount > 0
-                  ? `${completedTotal}/${questCount} quests completed. Practice directly from this page.`
+                  ? `${completedTotal}/${questCount} quizzes completed. Practice directly from this page.`
                   : 'Quests are being prepared for this course.'}
               </p>
             </div>
@@ -302,7 +314,7 @@ export default function CoursePage() {
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {quests.map((quest, index) => (
                 <QuestCard key={quest.id} quest={quest} index={index} slug={slug}
-                  navigate={navigate} accent={accent} isLight={isLight} isCompleted={Boolean(completedMap[quest.id])} />
+                navigate={navigate} accent={accent} isLight={isLight} isCompleted={isQuestCompleted(quest, completedMap)} />
               ))}
             </div>
           )}

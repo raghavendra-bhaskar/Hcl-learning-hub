@@ -7,6 +7,8 @@ import { env, oktaEnabled } from '../env.js';
 import { prisma } from '../lib/prisma.js';
 import type { Role } from '@prisma/client';
 import { z } from 'zod';
+import { fetchOktaDirectoryUser, getOktaProfileName, upsertOktaManager, type OktaDirectoryConfig, type OktaDirectoryUser } from '../lib/oktaProfiles.js';
+import { getOktaRole, preserveHigherRole } from '../lib/roles.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OIDC_CONFIG_PATH = join(__dirname, '../../data/oidc-config.json');
@@ -142,23 +144,18 @@ function looksLikeEmail(s: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 }
 
-export async function upsertUserFromOkta(claims: Record<string, unknown>) {
+export async function upsertUserFromOkta(claims: Record<string, unknown>, directory?: OktaDirectoryConfig) {
   const email = z.string().trim().email().transform(value => value.toLowerCase()).parse(claims.email);
   const oktaSub = z.string().trim().min(1).parse(claims.sub);
   const profileString = (...values: unknown[]) =>
     values.find((value): value is string => typeof value === 'string' && !!value.trim())?.trim() || '';
-  const fullName = [
-    profileString(claims.given_name, claims.firstName),
-    profileString(claims.family_name, claims.lastName),
-  ].filter(Boolean).join(' ');
-  const name = fullName || profileString(claims.name);
+  const name = getOktaProfileName(claims);
   const existingUser = await prisma.user.findFirst({
     where: { email: { equals: email, mode: 'insensitive' } },
   });
   if (existingUser?.oktaSub && existingUser.oktaSub !== oktaSub) {
     throw new Error('Email is already linked to a different Okta user');
   }
-  const groups  = Array.isArray(claims.groups) ? (claims.groups as string[]) : [];
 
   const { managerClaim, managerIdClaim } = getManagerClaimKeys();
 
@@ -204,18 +201,31 @@ export async function upsertUserFromOkta(claims: Record<string, unknown>) {
     managerName  = managerEmail;
   }
 
-  const role: Role =
-    groups.some((g) => /admin/i.test(g))   ? 'ADMIN'
-    : groups.some((g) => /manager/i.test(g)) ? 'MANAGER'
-    : 'USER';
+  const role = getOktaRole(claims);
 
-  const manager = managerEmail
-    ? await prisma.user.upsert({
-        where:  { email: managerEmail },
-        update: { ...(managerName && !looksLikeEmail(managerName) ? { name: managerName } : {}) },
-        create: { email: managerEmail, name: managerName || managerEmail, role: 'MANAGER' },
-      })
-    : null;
+  let manager = null;
+  let managerProfile: OktaDirectoryUser | undefined;
+  if (managerEmail && directory) {
+    try {
+      managerProfile = await fetchOktaDirectoryUser(directory, managerEmail);
+    } catch (error) {
+      console.warn('[auth] manager directory profile lookup failed; retaining the email-based manager assignment:', error);
+    }
+  }
+  if (managerProfile) {
+    const profileEmail = (managerProfile.profile.email || managerProfile.profile.login || '').toLowerCase();
+    if (profileEmail !== managerEmail) throw new Error('Okta manager profile email does not match the manager claim');
+    manager = await upsertOktaManager(managerProfile);
+  } else if (managerEmail) {
+    manager = await prisma.user.upsert({
+      where:  { email: managerEmail },
+      update: { ...(managerName && !looksLikeEmail(managerName) ? { name: managerName } : {}) },
+      create: { email: managerEmail, name: managerName || managerEmail, role: 'MANAGER' },
+    });
+    if (!managerName || looksLikeEmail(managerName)) {
+      console.warn('[auth] manager has only an email claim; configure the Okta API token for directory names or have the manager sign in');
+    }
+  }
 
   const user = await prisma.user.upsert({
     where: existingUser ? { id: existingUser.id } : { email },
@@ -225,7 +235,7 @@ export async function upsertUserFromOkta(claims: Record<string, unknown>) {
       oktaSub,
       managerId: manager?.id ?? undefined,
       // Preserve existing manager/admin privileges when Okta groups are absent or lower.
-      role: existingUser?.role === 'ADMIN' || role === 'USER' ? undefined : role,
+      role: preserveHigherRole(existingUser?.role, role) === existingUser?.role ? undefined : role,
     },
     create: {
       email,

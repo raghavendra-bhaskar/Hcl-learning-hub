@@ -5,10 +5,9 @@ import { api } from '../lib/api.js';
 import { useAppStore } from '../App.jsx';
 import { useTTS } from '../lib/useTTS.js';
 import { canEmbedResource, getEmbedUrl, isNativeVideoResource, isYouTubeUrl, resolvePlayableUrl } from '../lib/learningResourceEmbeds.js';
+import { getCourseProgress, getCourseResourceMap, getCorrectQuestionIndices, getResourceKey } from '../lib/courseProgress.js';
 
 const OPTIONS = ['A', 'B', 'C', 'D'];
-const DEFAULT_STEP_VIDEO_URL = 'https://drive.google.com/file/d/1-ms4MaOTQun3OpJz6R6jdXg36pgmhyLx/view?usp=vids_web';
-const DEFAULT_STEP_VIDEO_DURATION_SECONDS = 981;
 let youtubeApiPromise;
 
 function loadYouTubeApi() {
@@ -36,13 +35,6 @@ function getYouTubeVideoId(url) {
   return url?.match(/(?:embed\/|v=|youtu\.be\/)([^?&/]+)/i)?.[1] || null;
 }
 
-function getResourceIdentity(resource) {
-  if (resource.isPlaceholder) return `placeholder:${resource.stepIndex}`;
-  const url = resolvePlayableUrl(resource);
-  const videoId = getYouTubeVideoId(url);
-  return videoId ? `youtube:${videoId}` : url.split('?')[0];
-}
-
 function getDurationResourceIdentity(resource) {
   if (!resource) return '';
   const url = resolvePlayableUrl(resource);
@@ -56,23 +48,7 @@ function getMeasuredStepDuration(step, durationByStep, durationResourceByStep) {
   const identity = getDurationResourceIdentity(resource);
   const measured = identity && durationResourceByStep[step.key] === identity ? durationByStep[step.key] || 0 : 0;
   const configured = Number(resource.durationSeconds);
-  const defaultPlaceholder = resource.isPlaceholder && resolvePlayableUrl(resource) === DEFAULT_STEP_VIDEO_URL
-    ? DEFAULT_STEP_VIDEO_DURATION_SECONDS
-    : 0;
-  return measured || (configured > 0 ? configured : defaultPlaceholder);
-}
-
-function makeStepVideoPlaceholder(stepIndex) {
-  return {
-    id: `placeholder-video-${stepIndex}`,
-    type: 'youtube',
-    label: `Placeholder video · Step ${stepIndex + 1}`,
-    url: DEFAULT_STEP_VIDEO_URL,
-    durationSeconds: DEFAULT_STEP_VIDEO_DURATION_SECONDS,
-    order: stepIndex,
-    stepIndex,
-    isPlaceholder: true,
-  };
+  return measured || (configured > 0 ? configured : 0);
 }
 
 function formatDuration(seconds) {
@@ -91,86 +67,20 @@ function estimateStepSeconds(step, quest) {
   return Math.max(30, Math.ceil(words / 200 * 60));
 }
 
-function uniqueByText(items, getText) {
-  const seen = new Set();
-  return items.filter(item => {
-    const key = String(getText(item) || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-function normalizeResource(resource, index) {
-  if (typeof resource === 'string') return { id: `resource-${index}`, label: resource, url: resource, type: 'link', order: null };
-  if (!resource || typeof resource !== 'object') return null;
-  const order = Number(resource.order);
-  const stepIndex = Number(resource.stepIndex);
-  return {
-    ...resource,
-    id: resource.id || `resource-${index}`,
-    label: String(resource.label ?? resource.title ?? `Resource ${index + 1}`),
-    url: String(resource.url ?? ''),
-    type: resource.type || 'link',
-    order: Number.isFinite(order) ? order : null,
-    stepIndex: resource.stepIndex !== null && resource.stepIndex !== undefined && Number.isInteger(stepIndex) && stepIndex >= 0 ? stepIndex : null,
-    isPlaceholder: Boolean(resource.isPlaceholder),
-  };
-}
-
 function hasQuestionData(quest) {
   return Boolean(quest?.correct) && OPTIONS.filter(letter => String(quest[`option${letter}`] || '').trim()).length >= 2;
 }
 
-function getQuestSteps(quest, module, { includeModuleTopics = true, hideScenario = false } = {}) {
-  const inlineTopics = Array.isArray(quest.learnTopics)
-    ? quest.learnTopics
-        .map((topic, index) => typeof topic === 'string' ? { content: topic, order: index } : topic)
-        .filter(topic => topic && !topic.isSolutionRequest && String(topic.content ?? topic.text ?? topic.body ?? '').trim())
-        .map((topic, index) => ({
-          content: String(topic.content ?? topic.text ?? topic.body ?? '').trim(),
-          id: topic.id || `${quest.id}-topic-${index}`,
-          resourceOrder: Number.isFinite(Number(topic.order)) ? Number(topic.order) : index,
-        }))
-    : [];
-  const topics = inlineTopics.length
-    ? inlineTopics
-    : (includeModuleTopics ? module?.topics || [] : []).map((topic, index) => ({
-        content: String(typeof topic === 'string' ? topic : topic?.content || '').trim(),
-        id: topic?.id || `${quest.id}-module-topic-${index}`,
-        resourceOrder: Number(topic?.order ?? index),
-      })).filter(topic => topic.content);
-  const scenario = String(quest.scenario || 'No learning content available yet.').trim();
-  const slides = uniqueByText([
-    ...(hideScenario ? [] : [{ type: 'scenario', label: scenario, content: scenario, resourceOrder: 0 }]),
-    ...topics.map(topic => ({ type: 'topic', label: topic.content, ...topic })),
-  ], slide => slide.content);
-  const rawResources = Array.isArray(quest.learnResources) && quest.learnResources.length
-    ? quest.learnResources
-    : includeModuleTopics ? module?.resources || [] : [];
-  const resources = rawResources.map(normalizeResource).filter(resource => resource?.label || resource?.url);
-  const playableResources = resources.filter(canEmbedResource);
-  const legacyVideoResources = playableResources.filter(resource => resource.stepIndex === null);
-  const firstTopicIndex = slides.findIndex(slide => slide.type === 'topic');
-  const legacyVideoStartIndex = firstTopicIndex < 0 ? 0 : firstTopicIndex;
-
-  return slides.map((slide, slideIndex) => {
-    const explicitVideo = playableResources.find(resource => resource.stepIndex === slideIndex && !resource.isPlaceholder)
-      || playableResources.find(resource => resource.stepIndex === slideIndex);
-    const legacyVideoIndex = slideIndex - legacyVideoStartIndex;
-    const video = explicitVideo
-      || (legacyVideoIndex >= 0 ? legacyVideoResources[legacyVideoIndex] : null)
-      || makeStepVideoPlaceholder(slideIndex);
-    const otherResources = resources.filter(resource => !canEmbedResource(resource) && resource.order === slide.resourceOrder);
-    return {
-      ...slide,
-      key: `${quest.id}:${slide.type}:${slide.id || slideIndex}`,
-      questId: quest.id,
-      questTitle: quest.title || 'Learning Quest',
-      resourceList: [...otherResources, video],
-      slideIndex,
-    };
-  });
+function getQuestSteps(quest, resources) {
+  return resources.map(resource => ({
+    type: 'resource',
+    label: resource.label,
+    content: '',
+    key: getResourceKey(quest.id, resource),
+    questId: quest.id,
+    questTitle: quest.title || 'Learning Quest',
+    resourceList: [resource],
+  }));
 }
 
 function cleanTitle(value) {
@@ -186,6 +96,24 @@ function buildSessionQuests(quests, slug) {
   const questionGroups = new Map();
 
   quests.forEach((quest, index) => {
+    const quizQuestions = Array.isArray(quest.quizQuestions) && quest.quizQuestions.length
+      ? quest.quizQuestions.map((question, questionIndex) => ({
+        ...question,
+        id: quest.quizQuestions.length === 1 ? quest.id : `${quest.id}:question-${questionIndex + 1}`,
+        title: quest.title,
+        xp: Number(question.xp) || 10,
+      }))
+      : null;
+    if (quizQuestions) {
+      groups.push({
+        title: quest.title,
+        learnQuest: quest,
+        questions: quizQuestions.map((question, questionIndex) => ({ quest: question, order: questionIndex })),
+        firstIndex: index,
+      });
+      return;
+    }
+
     const match = slug === 'devops-loop'
       ? String(quest.title || '').match(/^(.*?)\s+[—–-]\s+Q(\d+)$/i)
       : null;
@@ -213,14 +141,22 @@ function buildSessionQuests(quests, slug) {
   }));
 }
 
+function isSessionQuestionComplete(sessionQuest, question, progress) {
+  if (Number(progress?.[question.id]?.score) >= 1) return true;
+  const index = sessionQuest.questions.findIndex(candidate => candidate.id === question.id);
+  if (getCorrectQuestionIndices(sessionQuest.learnQuest, progress).includes(index)) return true;
+  const groupedProgress = progress?.[sessionQuest.learnQuest.id];
+  return Number(groupedProgress?.score) >= sessionQuest.questions.length;
+}
+
 export default function CourseSessionPage() {
   const { slug, mode } = useParams();
   const navigate = useNavigate();
-  const { theme, completeCourseQuest, courseCompletedQuests } = useAppStore();
+  const { theme, completeCourseQuestion, completeCourseResource, courseCompletedQuests, progressOwner } = useAppStore();
   const { speak, cancel, toggle, speaking, paused, rate, changeRate, supported } = useTTS();
   const isLight = theme === 'light';
   const isPractice = mode === 'practice';
-  const progressKey = `course-session-progress:${slug}:${mode}`;
+  const progressKey = `course-session-progress:${slug}:${mode}:${progressOwner}`;
   const [course, setCourse] = useState(null);
   const [quests, setQuests] = useState([]);
   const [stepIndex, setStepIndex] = useState(0);
@@ -232,7 +168,6 @@ export default function CourseSessionPage() {
   const [completedQuestionIds, setCompletedQuestionIds] = useState([]);
   const [durationByStep, setDurationByStep] = useState({});
   const [durationResourceByStep, setDurationResourceByStep] = useState({});
-  const [lastEndedVideo, setLastEndedVideo] = useState(null);
   const [videoPlaybackError, setVideoPlaybackError] = useState('');
   const [expandedQuestIndexes, setExpandedQuestIndexes] = useState([0]);
   const [activeResource, setActiveResource] = useState(null);
@@ -272,7 +207,6 @@ export default function CourseSessionPage() {
         setCompletedQuestionIds(Array.isArray(saved.completedQuestionIds) ? saved.completedQuestionIds.filter(value => typeof value === 'string') : []);
         setDurationByStep(Object.fromEntries(Object.entries(saved.durationByStep || {}).filter(([, seconds]) => Number.isFinite(seconds) && seconds > 0)));
         setDurationResourceByStep(Object.fromEntries(Object.entries(saved.durationResourceByStep || {}).filter(([, identity]) => typeof identity === 'string' && identity)));
-        setLastEndedVideo(saved.lastEndedVideo && typeof saved.lastEndedVideo.identity === 'string' ? saved.lastEndedVideo : null);
         setSessionReady(true);
       } catch (loadError) {
         if (!cancelled) setError(loadError?.message || 'Could not load course content');
@@ -283,20 +217,14 @@ export default function CourseSessionPage() {
     return () => { cancelled = true; };
   }, [isPractice, progressKey, slug]);
 
-  const moduleMap = useMemo(() => Object.fromEntries((course?.weeks || []).flatMap(week =>
-    (week.modules || []).map(module => [module.id, module]))), [course]);
+  const resourcesByQuest = useMemo(() => getCourseResourceMap(course, quests), [course, quests]);
   const sessionQuests = useMemo(() => buildSessionQuests(quests, slug), [quests, slug]);
   const correctQuestionProgress = courseCompletedQuests?.[slug] || {};
   const steps = useMemo(() => {
-    const seenModules = new Set();
     let quizNumber = 0;
     return sessionQuests.flatMap((sessionQuest, questIndex) => {
       const quest = sessionQuest.learnQuest;
-      const moduleKey = quest.moduleId || `quest:${quest.id}`;
-      const includeModuleTopics = !seenModules.has(moduleKey);
-      seenModules.add(moduleKey);
-      const hideScenario = slug === 'devops-loop' && /\s+[—–-]\s+Q\d+$/i.test(String(quest.title || ''));
-      const lessonSteps = isPractice ? [] : getQuestSteps(quest, moduleMap[quest.moduleId], { includeModuleTopics, hideScenario })
+      const lessonSteps = isPractice ? [] : getQuestSteps(quest, resourcesByQuest[quest.id] || [])
         .map(step => ({ ...step, questIndex, questTitle: sessionQuest.title }));
       const quizSteps = sessionQuest.questions.length ? [{
         key: `${quest.id}:quiz`,
@@ -311,15 +239,17 @@ export default function CourseSessionPage() {
       }] : [];
       return isPractice ? quizSteps : [...lessonSteps, ...quizSteps];
     });
-  }, [sessionQuests, moduleMap, slug, isPractice]);
+  }, [sessionQuests, resourcesByQuest, isPractice]);
+  const isResourceComplete = useCallback(step =>
+    Boolean(correctQuestionProgress[step.questId]?.completedResources?.includes(step.key)), [correctQuestionProgress]);
   const questStepGroups = useMemo(() => sessionQuests.map((quest, questIndex) => {
     const questSteps = steps.map((step, index) => ({ ...step, index })).filter(step => step.questIndex === questIndex);
     const completedCount = questSteps.filter(step => step.type === 'quiz'
-      ? quest.questions.length > 0 && quest.questions.every(question => correctQuestionProgress[question.id])
-      : completedStepKeys.includes(step.key)).length;
+      ? quest.questions.length > 0 && quest.questions.every(question => isSessionQuestionComplete(quest, question, correctQuestionProgress))
+      : isResourceComplete(step)).length;
     const durationSeconds = questSteps.reduce((total, step) => total + (getMeasuredStepDuration(step, durationByStep, durationResourceByStep) || estimateStepSeconds(step, quest)), 0);
     return { quest, questIndex, steps: questSteps, completedCount, durationSeconds };
-  }), [completedStepKeys, correctQuestionProgress, durationByStep, durationResourceByStep, sessionQuests, steps]);
+  }), [isResourceComplete, correctQuestionProgress, durationByStep, durationResourceByStep, sessionQuests, steps]);
   const currentStep = steps[stepIndex] || null;
   const currentSessionQuest = currentStep ? sessionQuests[currentStep.questIndex] : null;
   const currentQuestion = currentSessionQuest?.questions[questionIndex] || currentSessionQuest?.questions[0] || null;
@@ -332,9 +262,10 @@ export default function CourseSessionPage() {
   const completed = !loading && !error && steps.length > 0 && stepIndex >= steps.length;
   const completedStepCount = steps.filter(step => step.type === 'quiz'
     ? (sessionQuests[step.questIndex]?.questions || []).length > 0
-      && sessionQuests[step.questIndex].questions.every(question => correctQuestionProgress[question.id])
-    : completedStepKeys.includes(step.key)).length;
-  const completionPercent = steps.length ? Math.round(completedStepCount / steps.length * 100) : 0;
+      && sessionQuests[step.questIndex].questions.every(question => isSessionQuestionComplete(sessionQuests[step.questIndex], question, correctQuestionProgress))
+    : isResourceComplete(step)).length;
+  const courseProgress = getCourseProgress(course, quests, correctQuestionProgress);
+  const completionPercent = courseProgress.percentage;
   const accent = course?.accentColor || '#06b6d4';
   const primaryText = isLight ? 'text-slate-900' : 'text-white';
   const bodyText = isLight ? 'text-slate-700' : 'text-slate-300';
@@ -361,11 +292,18 @@ export default function CourseSessionPage() {
     if (!sessionReady || !restoringProgress) return;
     const saved = pendingProgress.current || {};
     const savedStepIndex = steps.findIndex(step => step.key === saved.currentStepKey);
+    // Resume at the same quest's first resource when a saved notes/slide step was removed.
+    const savedQuestIndex = typeof saved.currentStepKey === 'string'
+      ? sessionQuests.findIndex(quest => saved.currentStepKey.startsWith(`${quest.learnQuest.id}:`))
+      : -1;
+    const savedQuestStepIndex = savedQuestIndex >= 0
+      ? steps.findIndex(step => step.questIndex === savedQuestIndex)
+      : -1;
     const fallbackIndex = Number.isInteger(saved.stepIndex) ? Math.min(saved.stepIndex, steps.length) : 0;
-    setStepIndex(savedStepIndex >= 0 ? savedStepIndex : fallbackIndex);
+    setStepIndex(savedStepIndex >= 0 ? savedStepIndex : savedQuestStepIndex >= 0 ? savedQuestStepIndex : fallbackIndex);
     pendingProgress.current = null;
     setRestoringProgress(false);
-  }, [restoringProgress, sessionReady, steps]);
+  }, [restoringProgress, sessionReady, sessionQuests, steps]);
   useEffect(() => {
     if (!sessionReady || restoringProgress || loadedProgressKey.current !== progressKey) return;
     try {
@@ -380,29 +318,32 @@ export default function CourseSessionPage() {
         completedQuestionIds,
         durationByStep,
         durationResourceByStep,
-        lastEndedVideo,
       }));
     } catch { /* Continue without persisted progress if storage is unavailable. */ }
-  }, [completedQuestionIds, completedStepKeys, currentStep?.key, durationByStep, durationResourceByStep, lastEndedVideo, phase, progressKey, questionIndex, restoringProgress, selected, sessionReady, stepIndex, submitted]);
+  }, [completedQuestionIds, completedStepKeys, currentStep?.key, durationByStep, durationResourceByStep, phase, progressKey, questionIndex, restoringProgress, selected, sessionReady, stepIndex, submitted]);
+
+  const completeCurrentResource = useCallback(() => {
+    if (currentStep?.type === 'resource') completeCourseResource(slug, currentSessionQuest.learnQuest, currentStep.key);
+  }, [currentStep, currentSessionQuest, completeCourseResource, slug]);
 
   const advanceStep = useCallback(() => {
     if (!currentStep || advancedStepKeys.current.has(currentStep.key)) return;
     advancedStepKeys.current.add(currentStep.key);
     setCompletedStepKeys(previous => previous.includes(currentStep.key) ? previous : [...previous, currentStep.key]);
+    completeCurrentResource();
     if (stepIndex + 1 < steps.length) {
       setStepIndex(stepIndex + 1);
       setActiveResource(null);
       return;
     }
     setStepIndex(steps.length);
-  }, [currentStep, stepIndex, steps]);
+  }, [currentStep, completeCurrentResource, stepIndex, steps]);
 
   const candidateResource = resources.find(resource => resource.id === activeResource?.id)
-    || resources.find(resource => canEmbedResource(resource)) || null;
-  const candidateResourceIdentity = candidateResource ? getResourceIdentity(candidateResource) : '';
-  const selectedResource = !activeResource && !candidateResource?.isPlaceholder && lastEndedVideo?.identity === candidateResourceIdentity && stepIndex > lastEndedVideo.stepIndex
-    ? null
-    : candidateResource;
+    || resources.find(resource => canEmbedResource(resource))
+    || resources[0]
+    || null;
+  const selectedResource = candidateResource;
   const resolvedResourceUrl = selectedResource ? resolvePlayableUrl(selectedResource) : '';
   const durationResourceIdentity = getDurationResourceIdentity(selectedResource);
   const nativeVideo = selectedResource ? isNativeVideoResource(selectedResource) : false;
@@ -410,12 +351,6 @@ export default function CourseSessionPage() {
   const embedUrl = selectedResource && !nativeVideo ? getEmbedUrl(selectedResource, { autoplay: true }) : null;
   const youtubeVideo = selectedResource ? isYouTubeUrl(resolvePlayableUrl(selectedResource)) : false;
   const youtubeVideoId = youtubeVideo ? getYouTubeVideoId(resolvePlayableUrl(selectedResource)) : null;
-
-  const handleVideoEnded = useCallback(() => {
-    if (!currentStep || !candidateResourceIdentity) return;
-    setLastEndedVideo({ identity: candidateResourceIdentity, stepIndex });
-    advanceStep();
-  }, [advanceStep, candidateResourceIdentity, currentStep?.key, stepIndex]);
 
   useEffect(() => {
     setVideoPlaybackError('');
@@ -460,7 +395,7 @@ export default function CourseSessionPage() {
               window.clearTimeout(playbackWatchdog);
               setVideoPlaybackError('');
             }
-            if (!disposed && event.data === YT.PlayerState.ENDED) handleVideoEnded();
+            if (!disposed && event.data === YT.PlayerState.ENDED) completeCurrentResource();
           },
           onError: () => {
             if (!disposed) setVideoPlaybackError('This video could not be played here. Open it in YouTube or choose another resource.');
@@ -477,7 +412,7 @@ export default function CourseSessionPage() {
       youtubeContainerRef.current?.replaceChildren();
       youtubePlayerRef.current = null;
     };
-  }, [currentStep?.key, durationResourceIdentity, handleVideoEnded, phase, recordStepDuration, selectedResource?.id, youtubeVideo, youtubeVideoId]);
+  }, [completeCurrentResource, currentStep?.key, durationResourceIdentity, phase, recordStepDuration, selectedResource?.id, youtubeVideo, youtubeVideoId]);
 
   useEffect(() => {
     if (phase !== 'learn' || !currentStep || selectedResource || currentStep.type === 'quiz' || currentStep.content.trim()) return undefined;
@@ -487,7 +422,6 @@ export default function CourseSessionPage() {
 
   const goToStep = (index) => {
     advancedStepKeys.current.delete(steps[index]?.key);
-    setLastEndedVideo(null);
     setStepIndex(index);
     setPhase('learn');
     setSelected(null);
@@ -501,7 +435,12 @@ export default function CourseSessionPage() {
     setSubmitted(true);
     if (selected === currentQuestion.correct) {
       setCompletedQuestionIds(previous => previous.includes(currentQuestion.id) ? previous : [...previous, currentQuestion.id]);
-      completeCourseQuest(slug, currentQuestion.id, 1, currentQuestion.xp || 10, { title: currentQuestion.title });
+      const quest = currentSessionQuest.learnQuest;
+      if (Array.isArray(quest.quizQuestions) && quest.quizQuestions.length) {
+        completeCourseQuestion(slug, quest, questionIndex);
+      } else {
+        completeCourseQuestion(slug, currentQuestion, 0);
+      }
     }
   };
 
@@ -512,7 +451,7 @@ export default function CourseSessionPage() {
       setSubmitted(false);
       return;
     }
-    const allQuestionsCorrect = currentSessionQuest?.questions.every(question => correctQuestionProgress[question.id]);
+    const allQuestionsCorrect = currentSessionQuest?.questions.every(question => isSessionQuestionComplete(currentSessionQuest, question, correctQuestionProgress));
     if (allQuestionsCorrect) {
       setCompletedStepKeys(previous => currentStep && !previous.includes(currentStep.key) ? [...previous, currentStep.key] : previous);
     }
@@ -571,22 +510,23 @@ export default function CourseSessionPage() {
           <label className={`inline-flex items-center gap-2 px-1 text-xs ${mutedText}`}><input type="checkbox" checked readOnly /> Auto-play step audio</label>
         </div>}
         <div className={`max-w-[1600px] mx-auto mt-2 h-1 rounded-full overflow-hidden ${isLight ? 'bg-slate-200' : 'bg-white/5'}`}>
-          <div className="h-full transition-all" style={{ width: `${steps.length ? Math.min(100, ((stepIndex + 1) / steps.length) * 100) : 0}%`, background: accent }} />
+          <div className="h-full transition-all" style={{ width: `${completionPercent}%`, background: accent }} />
         </div>
+        <p className={`max-w-[1600px] mx-auto mt-1 text-[11px] ${mutedText}`}>{completionPercent}% course complete · Resources and quiz questions</p>
       </header>
 
       {completed ? (
         <section className="flex-1 flex flex-col items-center justify-center gap-4 px-6 text-center">
           <Check size={42} style={{ color: accent }} />
           <h1 className={`text-2xl font-bold ${primaryText}`}>{completionPercent === 100 ? (isPractice ? 'Practice complete' : 'Learning path complete') : 'Session ended'}</h1>
-          <p className={`text-sm ${mutedText}`}>{completedStepCount} of {steps.length} steps complete · {completionPercent}%</p>
+          <p className={`text-sm ${mutedText}`}>{completedStepCount} of {steps.length} session steps complete · {completionPercent}% course complete</p>
           <div className="flex gap-2">
             <button onClick={() => navigate(`/c/${slug}`)} className="px-5 py-3 rounded-xl text-sm font-bold text-white" style={{ background: accent }}>Return to Course</button>
               <button onClick={() => {
               window.localStorage.removeItem(progressKey);
               setStepIndex(0); setPhase('learn'); setQuestionIndex(0); setSelected(null); setSubmitted(false);
               setCompletedStepKeys([]); setCompletedQuestionIds([]);
-              setDurationByStep({}); setDurationResourceByStep({}); setLastEndedVideo(null); setVideoPlaybackError(''); setActiveResource(null);
+              setDurationByStep({}); setDurationResourceByStep({}); setVideoPlaybackError(''); setActiveResource(null);
               advancedStepKeys.current.clear();
             }} className={`px-5 py-3 rounded-xl text-sm font-bold border ${panelBorder} ${bodyText}`}>Start over</button>
           </div>
@@ -639,13 +579,17 @@ export default function CourseSessionPage() {
                   <button onClick={startQuiz} className="rounded-lg px-5 py-3 text-sm font-bold text-white" style={{ background: accent }}>Start quiz</button>
                 </div>
               </div>
-            ) : currentStep.content.trim() && !selectedResource ? (
-              <div className="flex-1 min-h-0 overflow-y-auto p-5 md:p-8">
-                <h1 className={`text-xl font-bold leading-relaxed ${primaryText}`}>{currentStep.content}</h1>
+            ) : selectedResource && !canEmbedResource(selectedResource) ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center">
+                <p className={`text-sm ${bodyText}`}>This resource opens in a new tab.</p>
+                <a href={resolvedResourceUrl} target="_blank" rel="noopener noreferrer"
+                  className="rounded-lg px-5 py-3 text-sm font-bold text-white" style={{ background: accent }}>
+                  Open {selectedResource.label}
+                </a>
               </div>
             ) : selectedResource ? nativeVideo ? (
               <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
-                <video key={`${selectedResource.id}:${durationResourceIdentity}`} src={videoSource} autoPlay controls className="max-w-full max-h-full aspect-video bg-black object-contain" onLoadedMetadata={event => recordStepDuration(currentStep.key, event.currentTarget.duration, durationResourceIdentity)} onEnded={handleVideoEnded} onError={() => setVideoPlaybackError('This video could not be played in this browser.')} />
+                <video key={`${selectedResource.id}:${durationResourceIdentity}`} src={videoSource} autoPlay controls onEnded={completeCurrentResource} className="max-w-full max-h-full aspect-video bg-black object-contain" onLoadedMetadata={event => recordStepDuration(currentStep.key, event.currentTarget.duration, durationResourceIdentity)} onError={() => setVideoPlaybackError('This video could not be played in this browser.')} />
                 {videoPlaybackError && <div role="alert" className="absolute left-3 top-3 flex max-w-[90%] items-center gap-2 rounded bg-black/85 px-3 py-2 text-xs text-amber-200"><span>{videoPlaybackError}</span><a href={resolvedResourceUrl} target="_blank" rel="noreferrer" className="underline">Open video</a></div>}
               </div>
             ) : youtubeVideo ? (
@@ -692,8 +636,8 @@ export default function CourseSessionPage() {
                   </button>
                   {expanded && group.steps.map(step => {
                     const isDone = step.type === 'quiz'
-                      ? (group.quest.questions || []).length > 0 && group.quest.questions.every(question => correctQuestionProgress[question.id])
-                      : completedStepKeys.includes(step.key);
+                      ? (group.quest.questions || []).length > 0 && group.quest.questions.every(question => isSessionQuestionComplete(group.quest, question, correctQuestionProgress))
+                      : isResourceComplete(step);
                     const isCurrent = step.index === stepIndex;
                     const estimate = getMeasuredStepDuration(step, durationByStep, durationResourceByStep) || estimateStepSeconds(step, group.quest);
                     return <button key={step.key} onClick={() => goToStep(step.index)} className={`w-full flex items-start gap-3 border-b px-4 py-3 pl-8 text-left ${isLight ? 'border-slate-100' : 'border-white/5'} ${isCurrent ? (isLight ? 'bg-cyan-50' : 'bg-white/[0.08]') : isDone ? (isLight ? 'bg-blue-50' : 'bg-blue-500/10') : (isLight ? 'hover:bg-slate-50' : 'hover:bg-white/[0.04]')}`}>

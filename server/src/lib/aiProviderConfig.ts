@@ -27,6 +27,7 @@ export const aiIntegrationSchema = z.object({
   apiKey: z.string().max(4000).default(''),
   model: z.string().trim().max(200),
   maxOutputTokens: z.number().int().min(64).max(32768).default(2048),
+  contextWindow: z.number().int().min(4096).max(131072).default(8192),
   reasoning: reasoningSchema.default('automatic'),
   enabled: z.boolean().default(false),
 }).strict();
@@ -58,6 +59,7 @@ export function buildDefaultAiIntegration(overrides: Partial<z.infer<typeof aiIn
     apiKey: overrides.apiKey || '',
     model: overrides.model || '',
     maxOutputTokens: overrides.maxOutputTokens ?? 2048,
+    contextWindow: overrides.contextWindow ?? 8192,
     reasoning: overrides.reasoning || 'automatic',
     enabled: overrides.enabled ?? false,
   });
@@ -106,21 +108,10 @@ export function isOllamaIntegration(integration: { provider?: string } | null | 
   return integration?.provider === 'ollama';
 }
 
-export function getTutorResponseOptions(input: { message: string; pace: 'step-by-step' | 'balanced' | 'advanced' }, maxOutputTokens: number) {
-  const cleanedMessage = String(input.message || '').trim();
-  const shortQuestion = cleanedMessage.length <= 120 && cleanedMessage.split(/\s+/).length <= 18;
-  const ceiling = Math.max(64, Math.min(maxOutputTokens || 2048, 32768));
-  const requestedTokens = input.pace === 'advanced'
-    ? 520
-    : input.pace === 'step-by-step'
-      ? 280
-      : shortQuestion
-        ? 180
-        : 320;
-
+export function getTutorResponseOptions(maxOutputTokens: number, contextWindow = 8192) {
   return {
-    temperature: input.pace === 'advanced' ? 0.2 : 0.12,
-    num_predict: Math.min(requestedTokens, ceiling),
-    num_ctx: shortQuestion ? 4096 : 6144,
+    temperature: 0.2,
+    num_predict: Math.min(maxOutputTokens, Math.floor(contextWindow / 2)),
+    num_ctx: contextWindow,
   };
 }

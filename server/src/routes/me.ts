@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
+import { randomUUID } from 'node:crypto';
+import { Prisma, type Progress } from '@prisma/client';
 
 export const meRouter = Router();
 
@@ -26,12 +28,14 @@ meRouter.post('/avatar-done', async (req, res) => {
   res.json({ ok: true });
 });
 
-meRouter.get('/progress', async (req, res) => {
-  const progress = await prisma.progress.findMany({
-    where: { userId: req.user!.id },
-    orderBy: { completedAt: 'desc' },
-  });
-  res.json(progress);
+meRouter.get('/progress', async (req, res, next) => {
+  try {
+    const progress = await prisma.progress.findMany({
+      where: { userId: req.user!.id },
+      orderBy: { completedAt: 'desc' },
+    });
+    res.json(progress);
+  } catch (error) { next(error); }
 });
 
 const upsertProgressSchema = z.object({
@@ -40,39 +44,55 @@ const upsertProgressSchema = z.object({
   score: z.number().int().nonnegative(),
   totalQuestions: z.number().int().positive(),
   xpEarned: z.number().int().nonnegative(),
+  completedResources: z.array(z.string().min(1)).default([]),
+  correctAnswers: z.array(z.number().int().nonnegative()).default([]),
   badgeName: z.string().optional(),
+}).refine(value => value.score <= value.totalQuestions && value.correctAnswers.every(index => index < value.totalQuestions), {
+  message: 'Quiz score and correct answer indices must fit totalQuestions',
 });
 
-meRouter.post('/progress', async (req, res) => {
+meRouter.post('/progress', async (req, res, next) => {
   const parsed = upsertProgressSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-  const { module, questId, score, totalQuestions, xpEarned, badgeName } = parsed.data;
+  const { module, questId, score, totalQuestions, xpEarned, badgeName, completedResources, correctAnswers } = parsed.data;
   const userId = req.user!.id;
 
-  const existing = await prisma.progress.findUnique({
-    where: { userId_module_questId: { userId, module, questId } },
-  });
-  const shouldWrite = !existing || existing.score < score;
+  try {
+    const resources = [...new Set(completedResources)];
+    const answers = [...new Set(correctAnswers)];
+    const resourceSql = resources.length ? Prisma.sql`ARRAY[${Prisma.join(resources)}]::text[]` : Prisma.sql`ARRAY[]::text[]`;
+    const answerSql = answers.length ? Prisma.sql`ARRAY[${Prisma.join(answers)}]::integer[]` : Prisma.sql`ARRAY[]::integer[]`;
+    // Merge atomically so concurrent devices cannot overwrite one another's learning.
+    const [progress] = await prisma.$queryRaw<Progress[]>`
+      INSERT INTO "Progress" ("id", "userId", "module", "questId", "score", "totalQuestions", "xpEarned", "completedResources", "correctAnswers", "completedAt")
+      VALUES (${randomUUID()}, ${userId}, ${module}, ${questId}, ${Math.max(score, answers.length)}, ${totalQuestions}, ${xpEarned}, ${resourceSql}, ${answerSql}, NOW())
+      ON CONFLICT ("userId", "module", "questId") DO UPDATE SET
+        "score" = GREATEST("Progress"."score", EXCLUDED."score",
+          cardinality(ARRAY(SELECT DISTINCT unnest("Progress"."correctAnswers" || EXCLUDED."correctAnswers")))),
+        "totalQuestions" = EXCLUDED."totalQuestions",
+        "xpEarned" = GREATEST("Progress"."xpEarned", EXCLUDED."xpEarned"),
+        "completedResources" = ARRAY(SELECT DISTINCT unnest("Progress"."completedResources" || EXCLUDED."completedResources")),
+        "correctAnswers" = ARRAY(SELECT DISTINCT unnest("Progress"."correctAnswers" || EXCLUDED."correctAnswers")),
+        "completedAt" = CASE WHEN EXCLUDED."score" > "Progress"."score"
+          OR EXCLUDED."xpEarned" > "Progress"."xpEarned"
+          OR NOT "Progress"."completedResources" @> EXCLUDED."completedResources"
+          OR NOT "Progress"."correctAnswers" @> EXCLUDED."correctAnswers"
+          THEN NOW() ELSE "Progress"."completedAt" END
+      RETURNING *
+    `;
 
-  const progress = shouldWrite
-    ? await prisma.progress.upsert({
-        where: { userId_module_questId: { userId, module, questId } },
-        create: { userId, module, questId, score, totalQuestions, xpEarned },
-        update: { score, totalQuestions, xpEarned, completedAt: new Date() },
-      })
-    : existing;
+    let badge = null;
+    if (badgeName) {
+      badge = await prisma.badge.upsert({
+        where: { userId_badgeName: { userId, badgeName } },
+        create: { userId, module, badgeName },
+        update: {},
+      });
+    }
 
-  let badge = null;
-  if (badgeName) {
-    badge = await prisma.badge.upsert({
-      where: { userId_badgeName: { userId, badgeName } },
-      create: { userId, module, badgeName },
-      update: {},
-    });
-  }
-
-  res.json({ progress, badge });
+    res.json({ progress, badge });
+  } catch (error) { next(error); }
 });
 
 const setManagerSchema = z.object({

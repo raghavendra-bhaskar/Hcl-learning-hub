@@ -1,0 +1,3 @@
+ALTER TABLE "Progress"
+ADD COLUMN "completedResources" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+ADD COLUMN "correctAnswers" INTEGER[] NOT NULL DEFAULT ARRAY[]::INTEGER[];

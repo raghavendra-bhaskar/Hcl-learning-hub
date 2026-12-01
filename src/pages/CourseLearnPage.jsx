@@ -2,17 +2,11 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ChevronLeft, ChevronRight, Target, Play, Volume2, Pause, Square } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { canEmbedResource, getEmbedUrl, isNativeVideoResource, resolvePlayableUrl } from '../lib/learningResourceEmbeds.js';
+import { getEmbedUrl, isNativeVideoResource, resolvePlayableUrl } from '../lib/learningResourceEmbeds.js';
 import { useAppStore } from '../App.jsx';
 import { useTTS } from '../lib/useTTS.js';
 import CourseQuizPage from './CourseQuizPage.jsx';
-
-// This is the shared "Learn" page for database-backed courses. Any generated
-// or admin-authored course quest can route here to show scenario context,
-// learning topics, and supporting resources before the learner takes the quiz.
-
-// Resource types that can be embedded inline
-const EMBEDDABLE = ['youtube', 'video', 'playlist'];
+import { getCourseProgress, getCourseResourceMap, getResourceKey } from '../lib/courseProgress.js';
 
 function cleanDisplayTitle(value, fallback = '') {
   return String(value || fallback)
@@ -40,28 +34,6 @@ function normalizeTopicEntry(topic, index) {
   };
 }
 
-// Normalize flexible quest resource JSON so generated courses cannot break the page.
-function normalizeResourceEntry(resource, index) {
-  if (!resource) return null;
-  if (typeof resource === 'string') {
-    const label = resource.trim();
-    if (!label) return null;
-    return { id: `resource-${index}`, label, url: '', type: 'link', order: null };
-  }
-  if (!resource || typeof resource !== 'object') {
-    return { id: `resource-${index}`, label: `Resource ${index + 1}`, url: '', type: 'link', order: null };
-  }
-  const parsedOrder = Number(resource.order);
-  return {
-    ...resource,
-    id: resource.id || `resource-${index}`,
-    label: String(resource.label ?? resource.title ?? `Resource ${index + 1}`),
-    url: String(resource.url ?? ''),
-    type: resource.type || 'link',
-    order: Number.isFinite(parsedOrder) ? parsedOrder : null,
-  };
-}
-
 function uniqueByText(items, getText) {
   const seen = new Set();
   return items.filter(item => {
@@ -78,7 +50,7 @@ function uniqueByText(items, getText) {
 export default function CourseLearnPage() {
   const { slug, questId } = useParams();
   const navigate = useNavigate();
-  const { theme } = useAppStore();
+  const { theme, courseCompletedQuests, completeCourseResource } = useAppStore();
   const { speak, cancel, toggle, speaking, paused, rate, changeRate, supported } = useTTS();
 
   const [course, setCourse]     = useState(null);
@@ -146,12 +118,9 @@ export default function CourseLearnPage() {
     (hasInlineTopics ? inlineTopics : (module?.topics || []).map(normalizeTopicEntry)).filter(topic => topic.content),
     topic => topic.content,
   );
-  const resources = ((Array.isArray(quest?.learnResources) && quest.learnResources.length > 0)
-    ? quest.learnResources
-    : (module?.resources || []))
-    .map(normalizeResourceEntry)
-    .filter(resource => resource.label || resource.url);
-  const uniqueResources = uniqueByText(resources, resource => resource.url || `${resource.type}:${resource.label}`);
+  const uniqueResources = getCourseResourceMap(course, allQuests)[questId] || [];
+  const progressMap = courseCompletedQuests?.[slug] || {};
+  const courseProgress = getCourseProgress(course, allQuests, progressMap);
 
   // Build the linear slide deck used by the left navigator and the main content panel.
   const slides = uniqueByText([
@@ -164,18 +133,16 @@ export default function CourseLearnPage() {
   const previousSlide = slide > 0 ? slides[slide - 1] : null;
   const nextSlide = slide < totalSlides - 1 ? slides[slide + 1] : null;
 
-  // Resolve resources per step; if generated content has no explicit order, keep resources visible instead of blanking the page.
-  const hasOrderedResources = uniqueResources.some(resource => resource.order !== null);
-  const slideResources = slide === 0
-    ? uniqueResources.filter(resource => !hasOrderedResources || resource.order === 0)
-    : uniqueResources.filter(resource => !hasOrderedResources || resource.order === slide - 1);
-  const firstEmbeddableResource = slideResources.find(r => canEmbedResource(r)) || null;
-  const frameResource = slideResources.find(r => r.id === activeResource?.id)
-    || firstEmbeddableResource
-    || null;
+  // Resources are attached to the quest as a playlist, independent of slide count.
+  const slideResources = uniqueResources;
+  const frameResource = slideResources.find(r => r.id === activeResource?.id) || slideResources[0] || null;
   const frameEmbedUrl = frameResource ? getEmbedUrl(frameResource) : null;
   const frameUseNativeVideo = frameResource ? isNativeVideoResource(frameResource) : false;
   const frameResolvedUrl = frameResource ? resolvePlayableUrl(frameResource) : '';
+  const resourceCompleted = frameResource && progressMap[questId]?.completedResources?.includes(getResourceKey(questId, frameResource));
+  const markResourceComplete = () => {
+    if (frameResource) completeCourseResource(slug, quest, getResourceKey(questId, frameResource));
+  };
 
   useEffect(() => {
     if (slideResources.length === 0) {
@@ -186,8 +153,8 @@ export default function CourseLearnPage() {
     const selectedStillVisible = slideResources.some(r => r.id === activeResource?.id);
     if (selectedStillVisible) return;
 
-    setActiveResource(firstEmbeddableResource);
-  }, [activeResource, firstEmbeddableResource, slideResources]);
+    setActiveResource(slideResources[0]);
+  }, [activeResource, slideResources]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -328,12 +295,12 @@ export default function CourseLearnPage() {
                 <div className="px-4 py-3 flex items-center gap-2 border-b"
                   style={{ background: isLight ? 'rgba(15,23,42,0.04)' : accent + '08', borderColor: isLight ? 'rgba(100,116,139,0.12)' : 'rgba(255,255,255,0.08)' }}>
                   <span className="text-sm">{frameResource ? (frameUseNativeVideo ? '🎬' : '▶') : '📚'}</span>
-                  <span className={`text-xs font-semibold truncate ${isLight ? 'text-slate-900' : 'text-slate-200'}`}>{frameResource ? frameResource.label : 'Step Resources'}</span>
+                  <span className={`text-xs font-semibold truncate ${isLight ? 'text-slate-900' : 'text-slate-200'}`}>{frameResource ? frameResource.label : 'Quest Resources'}</span>
                 </div>
 
                 {frameResource ? (
                   frameUseNativeVideo ? (
-                    <video src={resolvePlayableUrl(frameResource)} controls className="w-full bg-black min-h-[320px] xl:min-h-[360px]" />
+                    <video src={resolvePlayableUrl(frameResource)} controls onEnded={markResourceComplete} className="w-full bg-black min-h-[320px] xl:min-h-[360px]" />
                   ) : frameEmbedUrl ? (
                     <div style={{ position: 'relative', paddingBottom: '56.25%', height: 0 }}>
                       <iframe src={frameEmbedUrl} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }}
@@ -370,9 +337,8 @@ export default function CourseLearnPage() {
                 {slideResources.length > 1 && (
                   <div className="px-4 py-3 border-t flex flex-wrap gap-2" style={{ borderColor: isLight ? 'rgba(100,116,139,0.12)' : 'rgba(255,255,255,0.08)' }}>
                     {slideResources.map(r => {
-                      const embeddable = canEmbedResource(r);
                       const selected = frameResource?.id === r.id;
-                      return embeddable ? (
+                      return (
                         <button key={r.id} onClick={() => setActiveResource(r)}
                           className="px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all"
                           style={selected
@@ -380,14 +346,30 @@ export default function CourseLearnPage() {
                             : { background: isLight ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.04)', color: isLight ? '#475569' : '#94a3b8', border: isLight ? '1px solid rgba(100,116,139,0.14)' : '1px solid rgba(255,255,255,0.08)' }}>
                           {r.label}
                         </button>
-                      ) : (
-                        <a key={r.id} href={resolvePlayableUrl(r)} target="_blank" rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all"
-                          style={{ background: isLight ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.04)', color: isLight ? '#475569' : '#94a3b8', border: isLight ? '1px solid rgba(100,116,139,0.14)' : '1px solid rgba(255,255,255,0.08)' }}>
-                          {r.label} ↗
-                        </a>
                       );
                     })}
+                  </div>
+                )}
+                {slideResources.length > 0 && (
+                  <div className="px-4 py-3 border-t flex items-center justify-between gap-3" style={{ borderColor: isLight ? 'rgba(100,116,139,0.12)' : 'rgba(255,255,255,0.08)' }}>
+                    <button onClick={() => {
+                      const index = slideResources.findIndex(resource => resource.id === frameResource?.id);
+                      setActiveResource(slideResources[Math.max(0, index - 1)]);
+                    }} disabled={slideResources[0]?.id === frameResource?.id}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-40 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                      Previous resource
+                    </button>
+                    <span className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-600'}`}>
+                      {slideResources.findIndex(resource => resource.id === frameResource?.id) + 1} / {slideResources.length}
+                    </span>
+                    <button onClick={() => {
+                      markResourceComplete();
+                      const index = slideResources.findIndex(resource => resource.id === frameResource?.id);
+                      setActiveResource(slideResources[Math.min(slideResources.length - 1, index + 1)]);
+                    }} disabled={resourceCompleted && slideResources[slideResources.length - 1]?.id === frameResource?.id}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-40 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                      {slideResources[slideResources.length - 1]?.id !== frameResource?.id ? 'Next resource' : resourceCompleted ? 'Resource completed' : 'Complete resource'}
+                    </button>
                   </div>
                 )}
               </div>
@@ -401,6 +383,7 @@ export default function CourseLearnPage() {
                 📖 Learn Outline
               </span>
               <h2 className={`text-base font-bold mt-1 leading-tight ${isLight ? 'text-slate-900' : 'text-white'}`}>{displayQuestTitle}</h2>
+              <p className="mt-2 text-xs" style={{ color: accent }}>{courseProgress.percentage}% course complete</p>
               {solutionRequest && (
                 <div className="mt-4 rounded-xl px-3 py-2.5 text-xs" style={{ background: isLight ? 'rgba(241,245,249,0.9)' : accent + '10', border: isLight ? '1px solid rgba(100,116,139,0.16)' : `1px solid ${accent}25` }}>
                   <p className="text-[9px] font-bold uppercase tracking-widest mb-1" style={{ color: accent }}>Solution Request</p>
@@ -431,33 +414,6 @@ export default function CourseLearnPage() {
               </div>
             </div>
 
-            <div className="rounded-2xl p-4"
-              style={{ background: isLight ? 'rgba(255,255,255,0.86)' : 'rgba(255,255,255,0.03)', border: isLight ? '1px solid rgba(100,116,139,0.14)' : `1px solid ${accent}20` }}>
-              <p className={`text-[10px] font-bold uppercase tracking-widest mb-3 ${isLight ? 'text-slate-700' : 'text-slate-500'}`}>Step Resources</p>
-              <div className="space-y-1.5">
-                {slideResources.length === 0 && (
-                  <p className={`text-[11px] italic px-1 py-2 ${isLight ? 'text-slate-600' : 'text-slate-700'}`}>No resources for this step.</p>
-                )}
-                {slideResources.map(r => {
-                  const embeddable = EMBEDDABLE.includes(r.type) && canEmbedResource(r);
-                  const isSelected = frameResource?.id === r.id;
-                  return (
-                    <button key={r.id}
-                      onClick={() => embeddable ? setActiveResource(r) : window.open(resolvePlayableUrl(r), '_blank', 'noopener,noreferrer')}
-                      className={`w-full text-left flex items-center gap-2 rounded-lg px-3 py-2 text-xs transition-all ${isLight ? 'text-slate-700 hover:text-slate-900' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}
-                      style={isSelected
-                        ? { background: accent + '14', border: `1px solid ${accent}35`, color: isLight ? '#0f172a' : '#fff' }
-                        : { background: isLight ? 'rgba(248,250,252,0.92)' : 'transparent', border: isLight ? '1px solid rgba(100,116,139,0.14)' : '1px solid transparent' }}>
-                      <span className="flex-shrink-0">
-                        {r.type === 'youtube' || r.type === 'playlist' ? '▶' : r.type === 'video' ? '🎬' : r.type === 'oreilly' ? '📕' : r.type === 'ibm' ? '📘' : r.type === 'udemy' ? '🎓' : '🔗'}
-                      </span>
-                      <span className="truncate">{r.label}</span>
-                      {embeddable && <Play size={10} className="ml-auto flex-shrink-0 opacity-50" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
           </aside>
         </div>
       </div>
