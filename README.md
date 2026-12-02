@@ -14,6 +14,7 @@ The first-time onboarding walkthrough introduces these three learning areas, sce
 - Shared DB-backed course system for AI Quest, DevOps Loop, and custom courses
 
 Continuous learning plays quest resources in sequence, with each quest's quiz available afterward. Slides and standalone scenarios remain available in individual quest lessons, but are not included in the continuous-learning resource list.
+After the final question in an individual quest quiz, **Return to Course** opens that course's overview; **Next Quest** opens the following quest's lesson when one exists.
 
 Quest edits preserve existing non-playable video/search-result URLs when those resource URLs and types are unchanged. New or modified video resources require a direct playable URL; use the **Link** resource type for a YouTube search page instead of expecting inline video playback.
 

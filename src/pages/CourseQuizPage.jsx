@@ -118,6 +118,7 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
   const isCorrect   = submitted && selected === currentQuestion?.correct;
   const isWrong     = submitted && selected !== currentQuestion?.correct;
   const questIndex  = allQuests.findIndex(q => q.id === questId);
+  const nextQuest   = questIndex >= 0 ? allQuests[questIndex + 1] : null;
   const displayQuestTitle = cleanDisplayTitle(quest.title, quest.title || `Quest ${questIndex + 1}`);
   const scoreAfterCurrent = Object.values({ ...answers, [questionIndex]: selected })
     .filter((answer, index) => answer === quizQuestions[index]?.correct).length;
@@ -273,20 +274,29 @@ export default function CourseQuizPage({ embedded = false, onSwitchToLearn }) {
                     ? `${playerName}, you scored ${scoreAfterCurrent}/${quizQuestions.length} and earned ${xpAfterCurrent} XP.`
                     : isCorrect ? `Good work, ${playerName}! +${xpAwarded} XP. Continue to the next question.` : `Review the explanation, ${playerName}, then continue to the next question.`}</p>
                 </div>}
-                <button onClick={() => {
-                  if (questionIndex < quizQuestions.length - 1) {
+                {questionIndex < quizQuestions.length - 1 ? (
+                  <button onClick={() => {
                     setQuestionIndex(index => index + 1);
                     setSelected(null);
                     setSubmitted(false);
                     setXpAwarded(0);
-                    return;
-                  }
-                  navigate(`/c/${slug}/quests`);
-                }} className="w-full py-3.5 rounded-xl font-bold text-sm text-white" style={accentBtn}>
-                  {questionIndex < quizQuestions.length - 1
-                    ? <>Next Question <ChevronRight size={16} className="inline ml-2" /></>
-                    : <><Trophy size={16} className="inline mr-2" />Return to Quests</>}
-                </button>
+                  }} className="w-full py-3.5 rounded-xl font-bold text-sm text-white" style={accentBtn}>
+                    Next Question <ChevronRight size={16} className="inline ml-2" />
+                  </button>
+                ) : (
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    <button onClick={() => navigate(`/c/${slug}`)}
+                      className={`flex-1 py-3.5 rounded-xl font-bold text-sm border ${isLight ? 'text-slate-800 border-slate-300 hover:bg-slate-100' : 'text-slate-200 border-white/20 hover:bg-white/5'}`}>
+                      <Trophy size={16} className="inline mr-2" />Return to Course
+                    </button>
+                    {nextQuest && (
+                      <button onClick={() => navigate(`/c/${slug}/learn/${nextQuest.id}`)}
+                        className="flex-1 py-3.5 rounded-xl font-bold text-sm text-white" style={accentBtn}>
+                        Next Quest <ChevronRight size={16} className="inline ml-2" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
