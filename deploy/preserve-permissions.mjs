@@ -15,7 +15,12 @@ function walk(root, visit) {
 function isSecret(file) {
   const name = path.basename(file);
   return name === '.env' || name.startsWith('.env.') || name === 'hub.env'
-    || name === '.hub-token' || name === '.deploy-credentials' || name.endsWith('.key');
+    || name === '.hub-token' || name === '.deploy-credentials' || name.endsWith('.key')
+    || name.toLowerCase().endsWith('.dump');
+}
+
+function safeMode(mode) {
+  return mode & 0o1755;
 }
 
 export function capturePermissions(root, snapshot) {
@@ -37,13 +42,13 @@ export function restorePermissions(root, snapshot) {
     if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) continue;
     const stat = fs.lstatSync(file);
     if (stat.isSymbolicLink()) continue;
-    const targetMode = stat.isFile() && isSecret(file) ? 0o600 : mode;
+    const targetMode = stat.isFile() && isSecret(file) ? 0o600 : safeMode(mode);
     if ((stat.mode & 0o7777) !== targetMode) fs.chmodSync(file, targetMode);
   }
   walk(root, (file, stat) => {
     if (!stat.isFile()) return;
     const mode = stat.mode & 0o7777;
-    const targetMode = isSecret(file) ? 0o600 : file.endsWith('.sh') ? mode | 0o100 : mode;
+    const targetMode = isSecret(file) ? 0o600 : file.endsWith('.sh') ? safeMode(mode) | 0o100 : safeMode(mode);
     if (mode !== targetMode) fs.chmodSync(file, targetMode);
   });
 }

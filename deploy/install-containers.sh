@@ -243,7 +243,7 @@ if [ -d "$INSTALL_DIR/.git" ]; then
   ok "Repository already present at $INSTALL_DIR"
   cd "$INSTALL_DIR"
   setup_askpass
-  git pull origin "$GIT_BRANCH" 2>/dev/null || warn "git pull failed — using existing code"
+  git pull --ff-only origin "$GIT_BRANCH" || fail "git pull failed — resolve the repository issue before continuing"
 else
   if [ -z "$GITHUB_TOKEN" ] && ! GIT_TERMINAL_PROMPT=0 git ls-remote "$GIT_REPO" >/dev/null 2>&1; then
     warn "Repository is private — a GitHub token is required."
@@ -303,8 +303,15 @@ ensure_execute_permissions() {
 }
 
 normalize_permissions() {
-  chmod -R u+rwX,go+rX "$INSTALL_DIR" 2>/dev/null || true
+  chmod -R u+rwX,go+rX,go-w "$INSTALL_DIR" 2>/dev/null || true
   ensure_execute_permissions
+  find "$INSTALL_DIR" \
+    \( -path "$INSTALL_DIR/.git" -o -path "$INSTALL_DIR/.git/*" \
+       -o -path "$INSTALL_DIR/node_modules" -o -path "$INSTALL_DIR/node_modules/*" \
+       -o -path "$INSTALL_DIR/server/node_modules" -o -path "$INSTALL_DIR/server/node_modules/*" \) -prune \
+    -o -type f \( -name '.env' -o -name '.env.*' -o -name 'hub.env' \
+       -o -name '.hub-token' -o -name '.deploy-credentials' -o -name '*.key' -o -iname '*.dump' \) \
+       -exec chmod 600 {} + 2>/dev/null || true
 }
 
 banner "Step 3/9: Build container images"

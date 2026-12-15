@@ -55,6 +55,14 @@ normalize_permissions() {
   node "$SCRIPT_DIR/preserve-permissions.mjs" restore "$INSTALL_DIR" "$PERMISSIONS_SNAPSHOT"
 }
 
+pull_latest_code() {
+  local branch="$1"
+  git fetch origin "$branch" || fail "git fetch failed for branch $branch; upgrade stopped before rebuilding"
+  git checkout "$branch" || fail "Could not switch to branch $branch; upgrade stopped before rebuilding"
+  git merge --ff-only FETCH_HEAD || fail "Could not fast-forward branch $branch; upgrade stopped before rebuilding"
+  ok "Code updated from origin/$branch"
+}
+
 sync_psql() {
   if [ "${DEPLOY_MODE:-}" = "kubernetes" ]; then
     "$KUBECTL" exec -i -n "$K8S_NS" "$PG_POD" -- env PGPASSWORD="$K8S_DB_PWD" \
@@ -556,7 +564,7 @@ ASK
   if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     git stash push -m "sync.sh containers auto-stash $(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
   fi
-  git pull origin "$GIT_BRANCH" 2>/dev/null && ok "Code updated" || warn "git pull failed — using existing code"
+  pull_latest_code "$GIT_BRANCH"
   [ -n "$CT_ASKPASS" ] && rm -f "$CT_ASKPASS" || true
 
   banner "Container Sync — step 3/4: Rebuild images"
@@ -654,8 +662,7 @@ ASK
   if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     git stash push -m "sync.sh k8s auto-stash $(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
   fi
-  git pull origin "$GIT_BRANCH" 2>/dev/null && ok "Code updated" \
-    || warn "git pull failed — using existing code"
+  pull_latest_code "$GIT_BRANCH"
   [ -n "$K8S_ASKPASS" ] && rm -f "$K8S_ASKPASS" || true
 
   # ── Optional restore ─────────────────────────────────────────────────────────
@@ -845,9 +852,7 @@ prepare_release_files_for_pull
 
 BEFORE="$(git rev-parse --short HEAD)"
 BEFORE_FULL="$(git rev-parse HEAD)"
-git fetch origin "$GIT_BRANCH" || fail "git fetch failed (token expired or no network?)"
-git checkout "$GIT_BRANCH" >/dev/null 2>&1 || true
-git pull --ff-only origin "$GIT_BRANCH" || fail "git pull failed — resolve manually, then re-run"
+pull_latest_code "$GIT_BRANCH"
 ensure_execute_permissions
 normalize_permissions
 AFTER="$(git rev-parse --short HEAD)"

@@ -456,13 +456,16 @@ What happens during that sync:
 3. The newest matching `scripts/hcl-hub-manual-admin-v*.dump` is preferred as the
    restore source for upgrade/preview work when one exists, so the VM can keep
    using the latest manually captured admin dump.
-4. Existing file and directory modes are captured and restored after the upgrade,
-   including after a failed sync. Shell scripts gain owner execute permission
-   without resetting their other permission bits. Credentials, environment files,
-   and private `.key` files remain restricted to `600`; new application files
-   retain the permissions assigned by Git/npm and the deployment user's umask.
+4. Existing file and directory modes are preserved across the upgrade, including
+   after a failed sync, while group/world write and setuid/setgid permissions are
+   removed. Shell scripts gain owner execute permission. Credentials, environment
+   files, private `.key` files, and database `.dump` files are restricted to `600`.
+   New application files keep Git/npm permissions and the deployment user's umask.
 5. The current app is stopped.
-6. The latest Git code is pulled.
+6. The latest Git code is fetched and fast-forwarded. If GitHub cannot be reached
+   or the branch cannot be fast-forwarded, the upgrade stops rather than building
+   or restarting with stale code. Container and Kubernetes upgrade paths follow
+   the same rule.
 7. Dependencies and Prisma client are refreshed.
 8. Migrations run.
 9. The app restarts on the upgraded code.
@@ -475,8 +478,10 @@ first recovery invocation as:
 bash deploy/upgrade.sh
 ```
 
-This recovers script execution without applying recursive `777`. Permissions
-already lost in an earlier copy cannot be recovered from a later snapshot.
+This recovers script execution without applying recursive `777`, which would
+make application files and database dumps writable by every system user.
+Permissions already lost in an earlier copy cannot be recovered from a later
+snapshot.
 
 When an upgrade restores a database dump, the current `ai.provider` setting is
 captured before the restore and reapplied afterward, preserving saved endpoints,
