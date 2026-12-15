@@ -15,12 +15,20 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
   const [messages, setMessages] = useState([]);
 
   const [question, setQuestion] = useState('');
-  const [pace, setPace] = useState('balanced');
   const [busy, setBusy] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState('');
   const pending = useRef(null);
   const transcript = useRef(null);
   const panelId = useId();
+
+  useEffect(() => {
+    if (!busy) return undefined;
+    const started = performance.now();
+    setElapsedSeconds(0);
+    const timer = setInterval(() => setElapsedSeconds(Math.floor((performance.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [busy]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,21 +70,23 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
     const message = question.trim();
     const controller = new AbortController();
     pending.current = controller;
+    const started = performance.now();
     setBusy(true);
     setError('');
     try {
       const result = await api.post('/ai/chat', {
-        mode, ...(mode === 'course' ? { courseSlug } : {}), message, pace,
+        mode, ...(mode === 'course' ? { courseSlug } : {}), message,
         history: messages.slice(-12).map(({ role, content }) => ({ role, content: content.slice(0, 8000) })),
       }, { signal: controller.signal });
       if (controller.signal.aborted) return;
       setMessages(previous => [...previous.slice(-18), { role: 'user', content: message }, {
-        role: 'assistant', content: result.answer, sources: result.sources, model: result.model,
+        role: 'assistant', content: result.answer, sources: result.sources,
+        responseSeconds: ((performance.now() - started) / 1000).toFixed(1),
         grounding: result.grounding, truncated: result.truncated, warnings: result.warnings || [],
       }]);
       setQuestion('');
     } catch (error) {
-      if (!controller.signal.aborted) setError(error.message);
+      if (!controller.signal.aborted) setError(`${error.message} (after ${((performance.now() - started) / 1000).toFixed(1)}s)`);
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -99,15 +109,7 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
       </button>
       {open && <div id={panelId} className="pb-4 space-y-3">
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className={`flex items-center gap-2 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>Answer depth
-            <select value={pace} onChange={event => setPace(event.target.value)} disabled={busy}
-              className={`border rounded-lg px-2 py-2 ${isLight ? 'bg-white text-slate-900 border-slate-300' : 'bg-space-950 text-slate-200 border-white/20'}`}>
-              <option value="step-by-step">Step by step</option>
-              <option value="balanced">Balanced</option>
-              <option value="advanced">Advanced</option>
-            </select>
-          </label>
-          <span className={isLight ? 'text-slate-600' : 'text-slate-400'}>{status?.enabled ? `Local AI: ${status.model}` : (status ? 'AI unavailable' : 'Connecting...')}</span>
+          {!status?.enabled && <span className={isLight ? 'text-slate-600' : 'text-slate-400'}>{status ? 'AI unavailable' : 'Connecting...'}</span>}
           <button type="button" onClick={() => { setMessages([]); setError(''); setQuestion(''); }} disabled={busy || !messages.length}
             title="Clear conversation" aria-label="Clear conversation" className={`ml-auto p-2 disabled:opacity-40 ${isLight ? 'text-slate-500 hover:text-slate-900' : 'text-slate-400 hover:text-white'}`}>
             <Trash2 size={16} />
@@ -123,6 +125,7 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
               {message.role === 'user' ? 'You' : 'AI Tutor'}
             </p>
             <p className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>{message.content}</p>
+            {message.responseSeconds && <p className="mt-2 text-xs text-slate-500">Answered in {message.responseSeconds}s</p>}
             {message.grounding && <p className="mt-2 text-xs text-slate-500">
               {message.grounding === 'hub-assisted' ? 'Hub sources cited; general guidance may also be included.' : 'No Hub sources cited. Do not treat this answer as verified Hub policy.'}
             </p>}
@@ -138,7 +141,7 @@ export default function AITutor({ courseSlug, mode = 'course', title = 'AI Tutor
               </div>
             </details>}
           </div>)}
-          {busy && <p className={`flex items-center gap-2 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} role="status"><Loader2 size={16} className="animate-spin" /> Thinking...</p>}
+          {busy && <p className={`flex items-center gap-2 ${isLight ? 'text-slate-600' : 'text-slate-400'}`} role="status"><Loader2 size={16} className="animate-spin" /> Preparing answer... {elapsedSeconds}s</p>}
         </div>
         {error && <p role="alert" className={`text-sm break-words ${isLight ? 'text-red-700' : 'text-red-300'}`}>{error}</p>}
         <form onSubmit={send} className="flex items-end gap-2">

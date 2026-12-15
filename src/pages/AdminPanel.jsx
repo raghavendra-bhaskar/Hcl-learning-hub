@@ -6,6 +6,7 @@ import { getAuth } from './LoginPage.jsx';
 import { useAppStore } from '../App.jsx';
 import LearnerTracker from './LearnerTracker.jsx';
 import AIProviderTab from '../components/AIProviderTab.jsx';
+import ProcessDocumentIcon, { getProcessDocumentIconKey, PROCESS_ICON_OPTIONS } from '../components/ProcessDocumentIcon.jsx';
 
 const ROLE_LABELS = { ADMIN: 'Administrator', MANAGER: 'Manager', MODERATOR: 'Course Moderator', USER: 'Learner' };
 const ROLE_ORDER  = ['USER', 'MODERATOR', 'MANAGER', 'ADMIN'];
@@ -383,7 +384,7 @@ function OktaUsersTab() {
       </div>
       <details className="rounded-xl p-4 mb-4 text-xs" style={getCardStyle(isLight)}>
         <summary className="font-bold cursor-pointer">Learning Hub roles and Okta mapping</summary>
-        <p className="mt-3 text-slate-500">Use these exact names in the Okta groups or roles claim. Assign moderators to individual courses in the course editor.</p>
+        <p className="mt-3 text-slate-500">Use these exact names in the Okta groups or roles claim for global Hub roles. Team process access is assigned separately in Administration → Process using each team's Okta group mapping. Assign moderators to individual courses in the course editor.</p>
         {appRoles.map(role => (
           <div key={role.name} className="mt-3">
             <p className={isLight ? 'text-slate-900 font-bold' : 'text-white font-bold'}>{role.label} <code className="font-normal text-cyan-600">{role.name}</code></p>
@@ -1605,16 +1606,19 @@ function DeploymentTab() {
 }
 
 // ── Process Documents Tab ─────────────────────────────────────────────────────
-const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA';
 const PRESET_DOCS = [
-  { title: 'Team Meeting Notes', description: 'Decisions and policy updates from team meetings. Includes Sev1 response time changes (20 min) and other process decisions.', url: 'https://docs.google.com/document/d/1FH9Tmj05UW2u2ZcdvZwIu0WWYSFnxm23lCQqRnEru9I/edit', icon: '📋', tags: 'Sev1, Response Time, Policy', knowledgeText: 'Severity 1 (Sev1) case response time is 20 minutes. This was reduced from the previous 45-minute expectation. Source: Team Meeting Notes.' },
-  { title: 'Escalation Template', description: 'Standard template for escalating support cases (EscalationTemplate 2.0 / 3.0). Used by the HCLSupp-UC-WW team.', url: 'https://drive.google.com/drive/folders/1AwTOzsgWksWWzarQnYRGogGUiaM0wTgz', icon: '🔺', tags: 'Escalation, Case Management', knowledgeText: 'Escalation template documents guide how to properly escalate support cases. Versions include EscalationTemplate_2.0 and EscalationTemplate_3.0. Used internally by the HCL support team.' },
-  { title: 'Self Sufficiency Goal', description: 'Team self-sufficiency objectives and milestones for HCLSupp-UC-WW.', url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA', icon: '🎯', tags: 'Goals, Self-Sufficiency', knowledgeText: 'The Self Sufficiency Goal document outlines the team targets for handling support cases independently without escalation.' },
-  { title: 'UCD Training Schedule', description: 'Training schedule for UrbanCode Deploy (UCD) team members.', url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA', icon: '📅', tags: 'Training, UCD, Schedule', knowledgeText: 'UCD_Training_Schedule contains the planned training sessions and schedule for the UrbanCode Deploy support team.' },
-  { title: 'Cloud Native Platform', description: 'Reference documents and processes for Cloud Native Platform support.', url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA', icon: '☁️', tags: 'Cloud Native, Platform', knowledgeText: 'Cloud Native Platform process documents cover support and operational processes for cloud-native deployments.' },
+  { title: 'Team Meeting Notes', description: 'Decisions and policy updates from team meetings. Includes Sev1 response time changes (20 min) and other process decisions.', url: 'https://docs.google.com/document/d/1FH9Tmj05UW2u2ZcdvZwIu0WWYSFnxm23lCQqRnEru9I/edit', icon: 'clipboard-list', tags: 'Sev1, Response Time, Policy', knowledgeText: 'Severity 1 (Sev1) case response time is 20 minutes. This was reduced from the previous 45-minute expectation. Source: Team Meeting Notes.' },
+  { title: 'Escalation Template', description: 'Standard template for escalating support cases (EscalationTemplate 2.0 / 3.0). Used by the HCLSupp-UC-WW team.', url: 'https://drive.google.com/drive/folders/1AwTOzsgWksWWzarQnYRGogGUiaM0wTgz', icon: 'life-buoy', tags: 'Escalation, Case Management', knowledgeText: 'Escalation template documents guide how to properly escalate support cases. Versions include EscalationTemplate_2.0 and EscalationTemplate_3.0. Used internally by the HCL support team.' },
+  { title: 'Self Sufficiency Goal', description: 'Team self-sufficiency objectives and milestones for HCLSupp-UC-WW.', url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA', icon: 'target', tags: 'Goals, Self-Sufficiency', knowledgeText: 'The Self Sufficiency Goal document outlines the team targets for handling support cases independently without escalation.' },
+  { title: 'UCD Training Schedule', description: 'Training schedule for UrbanCode Deploy (UCD) team members.', url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA', icon: 'calendar-days', tags: 'Training, UCD, Schedule', knowledgeText: 'UCD_Training_Schedule contains the planned training sessions and schedule for the UrbanCode Deploy support team.' },
+  { title: 'Cloud Native Platform', description: 'Reference documents and processes for Cloud Native Platform support.', url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA', icon: 'cloud', tags: 'Cloud Native, Platform', knowledgeText: 'Cloud Native Platform process documents cover support and operational processes for cloud-native deployments.' },
 ];
 
-const EMPTY_FORM = { title: '', description: '', url: '', icon: '📋', tags: '', knowledgeText: '', order: 0 };
+const EMPTY_FORM = {
+  title: '', description: '', url: '', icon: 'file-text', tags: '', knowledgeText: '', order: 0,
+  visibility: 'TEAM_ONLY', teamId: '', isRestricted: false, isArchived: false,
+};
+const EMPTY_TEAM_FORM = { name: '', oktaGroup: '', driveFolderId: '' };
 
 function ProcessTab() {
   const { theme } = useAppStore();
@@ -1627,10 +1631,25 @@ function ProcessTab() {
   const [form, setForm]         = useState(EMPTY_FORM);
   const [saving, setSaving]     = useState(false);
   const [msg, setMsg]           = useState({ text: '', ok: true });
+  const [teams, setTeams]       = useState([]);
+  const [teamsOpen, setTeamsOpen] = useState(false);
+  const [teamEditingId, setTeamEditingId] = useState(null);
+  const [teamForm, setTeamForm] = useState(EMPTY_TEAM_FORM);
+  const [teamMessage, setTeamMessage] = useState('');
+  const [membersOpenTeamId, setMembersOpenTeamId] = useState(null);
+  const [membersByTeam, setMembersByTeam] = useState({});
+  const [memberUsers, setMemberUsers] = useState([]);
+  const [memberSelection, setMemberSelection] = useState({});
+  const [memberError, setMemberError] = useState('');
+  const [membershipBusy, setMembershipBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
-    try { setDocs(await api.get('/admin/process-docs')); }
+    try {
+      const [documents, configuredTeams] = await Promise.all([api.get('/admin/process-docs'), api.get('/admin/teams')]);
+      setDocs(documents);
+      setTeams(configuredTeams);
+    }
     catch (err) { setError(err?.message || 'Failed to load process documents'); }
     finally { setLoading(false); }
   }, []);
@@ -1639,14 +1658,19 @@ function ProcessTab() {
 
   const openNew = (preset = null) => {
     setEditing(null);
-    setForm(preset ? { ...EMPTY_FORM, ...preset } : EMPTY_FORM);
+    setForm(preset ? { ...EMPTY_FORM, ...preset } : { ...EMPTY_FORM });
     setMsg({ text: '', ok: true });
     setFormOpen(true);
   };
 
   const openEdit = (doc) => {
     setEditing(doc);
-    setForm({ title: doc.title, description: doc.description || '', url: doc.url, icon: doc.icon || '📋', tags: doc.tags || '', knowledgeText: doc.knowledgeText || '', order: doc.order || 0 });
+    setForm({
+      ...EMPTY_FORM, title: doc.title, description: doc.description || '', url: doc.url,
+      icon: getProcessDocumentIconKey(doc.icon, doc.title, doc.tags), tags: doc.tags || '', knowledgeText: doc.knowledgeText || '',
+      order: doc.order || 0, visibility: 'TEAM_ONLY', teamId: doc.teamId || '',
+      isRestricted: Boolean(doc.isRestricted), isArchived: Boolean(doc.isArchived),
+    });
     setMsg({ text: '', ok: true });
     setFormOpen(true);
   };
@@ -1654,14 +1678,15 @@ function ProcessTab() {
   const handleSave = async (e) => {
     e.preventDefault();
     if (!form.title.trim() || !form.url.trim()) { setMsg({ text: 'Title and URL are required.', ok: false }); return; }
+    if (!form.teamId) { setMsg({ text: 'Select a team before saving this document.', ok: false }); return; }
     setSaving(true); setMsg({ text: '', ok: true });
     try {
       if (editing) {
-        const updated = await api.put(`/admin/process-docs/${editing.id}`, { ...form, order: Number(form.order) || 0 });
+        const updated = await api.put(`/admin/process-docs/${editing.id}`, { ...form, visibility: 'TEAM_ONLY', order: Number(form.order) || 0 });
         setDocs(prev => prev.map(d => d.id === editing.id ? updated : d));
         setMsg({ text: 'Document updated.', ok: true });
       } else {
-        const created = await api.post('/admin/process-docs', { ...form, order: Number(form.order) || 0 });
+        const created = await api.post('/admin/process-docs', { ...form, visibility: 'TEAM_ONLY', order: Number(form.order) || 0 });
         setDocs(prev => [...prev, created]);
         setMsg({ text: 'Document added.', ok: true });
       }
@@ -1680,6 +1705,90 @@ function ProcessTab() {
   };
 
   const alreadyAdded = (preset) => docs.some(d => d.url === preset.url || d.title === preset.title);
+  const editTeam = team => {
+    setTeamEditingId(team?.id || null);
+    setTeamForm(team ? {
+      name: team.name, oktaGroup: team.oktaGroup || '',
+      driveFolderId: team.driveFolderId || '',
+    } : { ...EMPTY_TEAM_FORM });
+    setTeamMessage('');
+  };
+  const saveTeam = async event => {
+    event.preventDefault();
+    setTeamMessage('');
+    try {
+      const data = Object.fromEntries(Object.entries(teamForm).map(([key, value]) => [key, value.trim() || null]));
+      const saved = teamEditingId
+        ? await api.put(`/admin/teams/${teamEditingId}`, data)
+        : await api.post('/admin/teams', data);
+      setTeams(previous => teamEditingId
+        ? previous.map(team => team.id === saved.id ? { ...team, ...saved } : team)
+        : [...previous, saved].sort((a, b) => a.name.localeCompare(b.name)));
+      setTeamEditingId(null);
+      setTeamForm({ ...EMPTY_TEAM_FORM });
+      setTeamMessage('Team saved. New Okta memberships take effect at the user’s next sign-in.');
+    } catch (err) { setTeamMessage(err?.message || 'Could not save team'); }
+  };
+  const deleteTeam = async team => {
+    if (!confirm(`Delete team "${team.name}"? Its documents will become admin-only and its memberships will be removed.`)) return;
+    try {
+      await api.delete(`/admin/teams/${team.id}`);
+      setTeams(previous => previous.filter(item => item.id !== team.id));
+      setDocs(previous => previous.map(doc => doc.teamId === team.id ? { ...doc, teamId: null, team: null } : doc));
+      setMembersByTeam(previous => {
+        const next = { ...previous };
+        delete next[team.id];
+        return next;
+      });
+      if (membersOpenTeamId === team.id) setMembersOpenTeamId(null);
+      if (form.teamId === team.id) setForm(previous => ({ ...previous, teamId: null }));
+      setTeamMessage('Team deleted. Its unassigned documents are now visible only to administrators.');
+    } catch (err) { setTeamMessage(err?.message || 'Could not delete team'); }
+  };
+  const toggleTeamMembers = async teamId => {
+    if (membersOpenTeamId === teamId) {
+      setMembersOpenTeamId(null);
+      setMemberError('');
+      return;
+    }
+    setMembersOpenTeamId(teamId);
+    setMemberError('');
+    try {
+      const [members, users] = await Promise.all([
+        api.get(`/admin/teams/${teamId}/members`),
+        memberUsers.length ? Promise.resolve(memberUsers) : api.get('/admin/users'),
+      ]);
+      setMembersByTeam(previous => ({ ...previous, [teamId]: members }));
+      if (!memberUsers.length) setMemberUsers(users.filter(user => user.role !== 'ADMIN'));
+    } catch (err) { setMemberError(err?.message || 'Could not load team learners'); }
+  };
+  const addTeamMember = async teamId => {
+    const userId = memberSelection[teamId];
+    if (!userId) return;
+    setMembershipBusy(true);
+    setMemberError('');
+    try {
+      const member = await api.post(`/admin/teams/${teamId}/members`, { userId });
+      setMembersByTeam(previous => ({ ...previous, [teamId]: [...(previous[teamId] || []).filter(item => item.id !== member.id), member] }));
+      setMemberSelection(previous => ({ ...previous, [teamId]: '' }));
+      setTeams(previous => previous.map(team => team.id === teamId
+        ? { ...team, _count: { ...team._count, memberships: (team._count?.memberships || 0) + 1 } }
+        : team));
+    } catch (err) { setMemberError(err?.message || 'Could not add learner to team'); }
+    finally { setMembershipBusy(false); }
+  };
+  const removeTeamMember = async (teamId, member) => {
+    setMembershipBusy(true);
+    setMemberError('');
+    try {
+      await api.delete(`/admin/teams/${teamId}/members/${member.id}`);
+      setMembersByTeam(previous => ({ ...previous, [teamId]: (previous[teamId] || []).filter(item => item.id !== member.id) }));
+      setTeams(previous => previous.map(team => team.id === teamId
+        ? { ...team, _count: { ...team._count, memberships: Math.max(0, (team._count?.memberships || 0) - 1) } }
+        : team));
+    } catch (err) { setMemberError(err?.message || 'Could not remove learner from team'); }
+    finally { setMembershipBusy(false); }
+  };
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -1687,14 +1796,14 @@ function ProcessTab() {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <p className={`text-[11px] font-bold uppercase tracking-widest ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>AI Knowledge Base</p>
-          <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>Documents added here are automatically available to the AI tutor in Help mode.</p>
+          <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>AI Help only retrieves reviewed documents visible to the signed-in user’s team. Team-only documents are never shared across teams.</p>
         </div>
         <div className="flex items-center gap-2">
-          <a href={DRIVE_FOLDER_URL} target="_blank" rel="noopener noreferrer"
+          <button onClick={() => setTeamsOpen(value => !value)}
             className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all"
-            style={{ background: 'rgba(249,115,22,0.12)', border: '1px solid rgba(249,115,22,0.3)', color: '#f97316' }}>
-            <ExternalLink size={13} /> Open Drive Folder
-          </a>
+            style={{ background: 'rgba(6,182,212,0.10)', border: '1px solid rgba(6,182,212,0.25)', color: isLight ? '#0e7490' : '#67e8f9' }}>
+            <Users size={13} /> Teams ({teams.length})
+          </button>
           <button onClick={() => openNew()}
             className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white transition-all"
             style={{ background: 'linear-gradient(135deg,#f97316,#ea580c)' }}>
@@ -1702,6 +1811,71 @@ function ProcessTab() {
           </button>
         </div>
       </div>
+
+      {teamsOpen && <section className="rounded-2xl border p-4 space-y-4" style={getCardStyle(isLight)}>
+        <div>
+          <h3 className={`text-sm font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Team access and learner membership</h3>
+          <p className="mt-1 text-xs text-slate-500">Team membership controls which process documents learners can see, and one learner may belong to multiple teams. Add learners manually below; Okta group mapping is optional and syncs at sign-in when configured.</p>
+        </div>
+        <form onSubmit={saveTeam} className="grid gap-3 md:grid-cols-2">
+          {[
+            ['name', 'Team name', 'e.g. DevOps Deploy (UrbanCode)'],
+            ['oktaGroup', 'Okta learner group (optional)', 'Exact group name from the groups claim'],
+            ['driveFolderId', 'Google Drive folder ID (optional)', 'Folder ID only; document links remain permission-protected in Drive'],
+          ].map(([field, label, placeholder]) => <label key={field} className={`block text-[10px] font-bold uppercase tracking-widest ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>
+            {label}
+            <input required={field === 'name'} value={teamForm[field]} onChange={event => setTeamForm(previous => ({ ...previous, [field]: event.target.value }))}
+              placeholder={placeholder} maxLength={field === 'name' ? 120 : field === 'driveFolderId' ? 300 : 200}
+              className={`mt-1.5 w-full rounded-xl px-3 py-2 text-sm normal-case font-normal ${isLight ? 'text-slate-900' : 'text-white'}`} style={getInputStyle(isLight)} />
+          </label>)}
+          <div className="flex items-center gap-2 md:col-span-2">
+            <button type="submit" className="rounded-xl px-4 py-2 text-xs font-bold text-white" style={{ background: 'linear-gradient(135deg,#0891b2,#0e7490)' }}>{teamEditingId ? 'Save Team' : 'Add Team'}</button>
+            {teamEditingId && <button type="button" onClick={() => editTeam(null)} className="rounded-xl px-3 py-2 text-xs">Cancel</button>}
+            {teamMessage && <p role="status" className="text-xs text-cyan-600">{teamMessage}</p>}
+          </div>
+        </form>
+        <div className="space-y-2">
+          {teams.map(team => <div key={team.id} className="flex flex-wrap items-center gap-2 rounded-xl border p-3" style={{ borderColor: isLight ? '#e2e8f0' : 'rgba(255,255,255,0.08)' }}>
+            <div className="min-w-0 flex-1">
+              <p className={`text-xs font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>{team.name}</p>
+              <p className="mt-1 text-[10px] text-slate-500">Okta group: {team.oktaGroup || 'not mapped'} · {team._count?.memberships ?? 0} members · {team._count?.processDocuments ?? docs.filter(doc => doc.teamId === team.id).length} documents</p>
+            </div>
+            {team.driveFolderId && <span className="max-w-52 truncate text-[10px] text-slate-500">Drive: {team.driveFolderId}</span>}
+            <button type="button" onClick={() => toggleTeamMembers(team.id)} className="rounded-lg border border-cyan-500/25 px-2.5 py-1.5 text-[10px] font-semibold text-cyan-600 hover:bg-cyan-500/10">
+              {membersOpenTeamId === team.id ? 'Hide learners' : 'Manage learners'}
+            </button>
+            <button type="button" onClick={() => editTeam(team)} className="rounded-lg p-2 text-slate-500 hover:text-cyan-500" aria-label={`Edit ${team.name}`}><Pencil size={13} /></button>
+            <button type="button" onClick={() => deleteTeam(team)} className="rounded-lg p-2 text-slate-500 hover:text-red-500" aria-label={`Delete ${team.name}`}><Trash2 size={13} /></button>
+            {membersOpenTeamId === team.id && <div className="w-full border-t pt-3" style={{ borderColor: isLight ? '#e2e8f0' : 'rgba(255,255,255,0.08)' }}>
+              <form onSubmit={event => { event.preventDefault(); addTeamMember(team.id); }} className="flex flex-wrap gap-2">
+                <select value={memberSelection[team.id] || ''} onChange={event => setMemberSelection(previous => ({ ...previous, [team.id]: event.target.value }))}
+                  aria-label={`Select learner for ${team.name}`} className={`min-w-0 flex-1 rounded-lg px-3 py-2 text-xs ${isLight ? 'text-slate-900' : 'text-white'}`} style={getInputStyle(isLight)}>
+                  <option value="">Select a learner to add…</option>
+                  {memberUsers.filter(user => !(membersByTeam[team.id] || []).some(member => member.id === user.id)).map(user => (
+                    <option key={user.id} value={user.id}>{user.name || user.email} · {user.email} ({ROLE_LABELS[user.role] || user.role})</option>
+                  ))}
+                </select>
+                <button type="submit" disabled={!memberSelection[team.id] || membershipBusy} className="rounded-lg bg-cyan-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Add learner</button>
+              </form>
+              {memberError && <p role="alert" className="mt-2 text-xs text-red-500">{memberError}</p>}
+              <div className="mt-3 space-y-2">
+                {(membersByTeam[team.id] || []).map(member => <div key={member.id} className="flex items-center gap-2 rounded-lg px-3 py-2" style={{ background: isLight ? '#f8fafc' : 'rgba(255,255,255,0.03)' }}>
+                  <div className="min-w-0 flex-1">
+                    <p className={`truncate text-xs font-semibold ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>{member.name || member.email}</p>
+                    <p className="truncate text-[10px] text-slate-500">{member.email} · {member.source === 'OKTA' ? 'Okta group' : 'Manual assignment'}</p>
+                  </div>
+                  <button type="button" disabled={membershipBusy} onClick={() => removeTeamMember(team.id, member)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50" aria-label={`Remove ${member.name || member.email} from ${team.name}`}>
+                    <X size={13} />
+                  </button>
+                </div>)}
+                {!memberError && (membersByTeam[team.id] || []).length === 0 && <p className="text-[11px] text-slate-500">No learners assigned yet.</p>}
+              </div>
+            </div>}
+          </div>)}
+          {teams.length === 0 && <p className="text-xs text-slate-500">No teams configured. Until a team is added and mapped, new team-only documents are admin-only.</p>}
+        </div>
+      </section>}
 
       {error && <div className="rounded-xl px-4 py-3 text-sm text-red-400 border border-red-500/25 bg-red-500/10">{error}</div>}
 
@@ -1714,7 +1888,7 @@ function ProcessTab() {
               <button key={p.title} onClick={() => openNew(p)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all hover:opacity-90"
                 style={{ background: isLight ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.06)', border: isLight ? '1px solid rgba(249,115,22,0.3)' : '1px solid rgba(249,115,22,0.25)', color: isLight ? '#9a3412' : '#fdba74' }}>
-                <span>{p.icon}</span> {p.title}
+                <ProcessDocumentIcon icon={p.icon} title={p.title} tags={p.tags} size={14} /> {p.title}
               </button>
             ))}
           </div>
@@ -1734,10 +1908,15 @@ function ProcessTab() {
         <div className="space-y-3">
           {docs.map(doc => (
             <div key={doc.id} className="rounded-2xl p-4 flex items-start gap-4" style={getCardStyle(isLight)}>
-              <span className="text-2xl leading-none mt-0.5 flex-shrink-0">{doc.icon || '📋'}</span>
+              <div className={`mt-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl ${isLight ? 'bg-orange-50 text-orange-700' : 'bg-orange-500/10 text-orange-300'}`}>
+                <ProcessDocumentIcon icon={doc.icon} title={doc.title} tags={doc.tags} size={20} />
+              </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <p className={`text-sm font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>{doc.title}</p>
+                  <span className="rounded-full border border-cyan-500/25 bg-cyan-500/10 px-2 py-0.5 text-[9px] font-semibold text-cyan-600">
+                    {doc.team?.name || 'Admin only'}
+                  </span>
                   {doc.tags && doc.tags.split(',').filter(Boolean).map(tag => (
                     <span key={tag.trim()} className="text-[10px] px-2 py-0.5 rounded-full font-medium" style={{ background: 'rgba(249,115,22,0.14)', border: '1px solid rgba(249,115,22,0.28)', color: '#f97316' }}>{tag.trim()}</span>
                   ))}
@@ -1770,10 +1949,18 @@ function ProcessTab() {
               <button onClick={() => setFormOpen(false)} className="text-slate-500 hover:text-slate-300 transition-colors"><X size={18} /></button>
             </div>
             <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-              <div className="grid sm:grid-cols-[auto_1fr] gap-4 items-start">
+              <div className="grid sm:grid-cols-[180px_1fr] gap-4 items-start">
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-600 mb-1">Icon</label>
-                  <input value={form.icon} onChange={e => setForm(p => ({ ...p, icon: e.target.value }))} maxLength={4} className="w-14 text-center text-2xl rounded-xl px-2 py-2 focus:outline-none" style={getInputStyle(isLight)} />
+                  <div className="flex items-center gap-2">
+                    <div className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl ${isLight ? 'bg-orange-50 text-orange-700' : 'bg-orange-500/10 text-orange-300'}`}>
+                      <ProcessDocumentIcon icon={form.icon} title={form.title} tags={form.tags} size={20} />
+                    </div>
+                    <select value={form.icon} onChange={event => setForm(previous => ({ ...previous, icon: event.target.value }))}
+                      aria-label="Process document icon" className={`min-w-0 flex-1 rounded-xl px-2 py-2 text-xs ${isLight ? 'text-slate-900' : 'text-white'}`} style={getInputStyle(isLight)}>
+                      {PROCESS_ICON_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-600 mb-1">Title *</label>
@@ -1791,6 +1978,24 @@ function ProcessTab() {
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-600 mb-1">Tags (comma-separated)</label>
                 <input value={form.tags} onChange={e => setForm(p => ({ ...p, tags: e.target.value }))} placeholder="e.g. Escalation, Policy, Sev1" className={`w-full rounded-xl px-3 py-2.5 text-sm focus:outline-none ${isLight ? 'text-slate-900' : 'text-white'}`} style={getInputStyle(isLight)} onFocus={onFocus} onBlur={getOnBlur(isLight)} />
+              </div>
+              <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-600">
+                Team (required)
+                <select value={form.teamId || ''} required onChange={event => setForm(previous => ({ ...previous, teamId: event.target.value }))}
+                  className={`mt-1.5 w-full rounded-xl px-3 py-2.5 text-sm font-normal normal-case ${isLight ? 'text-slate-900' : 'text-white'}`} style={getInputStyle(isLight)}>
+                  <option value="">Select a team…</option>
+                  {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+                </select>
+              </label>
+              <div className="flex flex-wrap gap-5">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-500">
+                  <input type="checkbox" checked={form.isRestricted} onChange={event => setForm(previous => ({ ...previous, isRestricted: event.target.checked }))} />
+                  Restricted (administrators only)
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-500">
+                  <input type="checkbox" checked={form.isArchived} onChange={event => setForm(previous => ({ ...previous, isArchived: event.target.checked }))} />
+                  Archived
+                </label>
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-600 mb-1">AI Knowledge Text</label>

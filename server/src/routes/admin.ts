@@ -390,29 +390,149 @@ const processDocSchema = z.object({
   title:         z.string().trim().min(1).max(200),
   description:   z.string().trim().max(1000).optional().default(''),
   url:           z.string().trim().url().max(2000),
-  icon:          z.string().trim().max(8).optional().default('📋'),
+  icon:          z.string().trim().max(40).optional().default('file-text'),
   tags:          z.string().trim().max(500).optional().default(''),
   knowledgeText: z.string().trim().max(8000).optional().default(''),
   order:         z.number().int().optional().default(0),
+  visibility:    z.literal('TEAM_ONLY').optional().default('TEAM_ONLY'),
+  teamId:        z.string().trim().min(1),
+  isRestricted:  z.boolean().optional().default(false),
+  isArchived:    z.boolean().optional().default(false),
+}).strict().superRefine((document, context) => {
+  if (document.visibility !== 'TEAM_ONLY') {
+    context.addIssue({ code: 'custom', path: ['visibility'], message: 'Process documents must be team-scoped.' });
+  }
+});
+
+const teamSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  oktaGroup: z.string().trim().max(200).nullable().optional().default(null),
+  driveFolderId: z.string().trim().max(300).nullable().optional().default(null),
 }).strict();
 
+adminRouter.get('/teams', async (_req, res) => {
+  const teams = await prisma.team.findMany({
+    orderBy: { name: 'asc' },
+    include: { _count: { select: { memberships: true, processDocuments: true } } },
+  });
+  res.json(teams);
+});
+
+adminRouter.post('/teams', async (req, res) => {
+  const parsed = teamSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  try {
+    res.status(201).json(await prisma.team.create({ data: parsed.data }));
+  } catch (error) {
+    console.error('[admin] team create failed:', error);
+    const code = (error as { code?: string })?.code;
+    res.status(code === 'P2002' ? 409 : 500).json({
+      error: code === 'P2002' ? 'Team name or Okta group is already in use.' : 'Could not create the team.',
+    });
+  }
+});
+
+adminRouter.put('/teams/:id', async (req, res) => {
+  const parsed = teamSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  try {
+    res.json(await prisma.team.update({ where: { id: req.params.id }, data: parsed.data }));
+  } catch (error) {
+    console.error('[admin] team update failed:', error);
+    const code = (error as { code?: string })?.code;
+    res.status(code === 'P2002' ? 409 : code === 'P2025' ? 404 : 500).json({
+      error: code === 'P2002' ? 'Team name or Okta group is already in use.'
+        : code === 'P2025' ? 'Team not found.' : 'Could not update the team.',
+    });
+  }
+});
+
+adminRouter.delete('/teams/:id', async (req, res) => {
+  try {
+    await prisma.team.delete({ where: { id: req.params.id } });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[admin] team delete failed:', error);
+    const code = (error as { code?: string })?.code;
+    res.status(code === 'P2025' ? 404 : 500).json({
+      error: code === 'P2025' ? 'Team not found.' : 'Could not delete the team.',
+    });
+  }
+});
+
+adminRouter.get('/teams/:id/members', async (req, res) => {
+  const team = await prisma.team.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!team) return res.status(404).json({ error: 'Team not found.' });
+  const members = await prisma.userTeam.findMany({
+    where: { teamId: team.id },
+    select: {
+      source: true,
+      user: { select: { id: true, name: true, email: true, role: true } },
+    },
+    orderBy: { user: { name: 'asc' } },
+  });
+  res.json(members.map(({ source, user }) => ({ ...user, source })));
+});
+
+adminRouter.post('/teams/:id/members', async (req, res) => {
+  const parsed = z.object({ userId: z.string().trim().min(1) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const [team, user] = await Promise.all([
+    prisma.team.findUnique({ where: { id: req.params.id }, select: { id: true } }),
+    prisma.user.findUnique({ where: { id: parsed.data.userId }, select: { id: true } }),
+  ]);
+  if (!team) return res.status(404).json({ error: 'Team not found.' });
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+  const membership = await prisma.userTeam.upsert({
+    where: { userId_teamId: { userId: user.id, teamId: team.id } },
+    create: { userId: user.id, teamId: team.id, source: 'ADMIN' },
+    update: {},
+    select: {
+      source: true,
+      user: { select: { id: true, name: true, email: true, role: true } },
+    },
+  });
+  res.status(201).json({ ...membership.user, source: membership.source });
+});
+
+adminRouter.delete('/teams/:id/members/:userId', async (req, res) => {
+  const team = await prisma.team.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!team) return res.status(404).json({ error: 'Team not found.' });
+  const result = await prisma.userTeam.deleteMany({
+    where: { teamId: team.id, userId: req.params.userId },
+  });
+  if (!result.count) return res.status(404).json({ error: 'Team membership not found.' });
+  res.json({ ok: true });
+});
+
 adminRouter.get('/process-docs', async (_req, res) => {
-  const docs = await (prisma as any).processDocument.findMany({ orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] });
+  const docs = await (prisma as any).processDocument.findMany({
+    orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+    include: { team: { select: { id: true, name: true } } },
+  });
   res.json(docs);
 });
 
 adminRouter.post('/process-docs', async (req, res) => {
   const parsed = processDocSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-  const doc = await (prisma as any).processDocument.create({ data: parsed.data });
+  if (parsed.data.teamId && !(await prisma.team.findUnique({ where: { id: parsed.data.teamId }, select: { id: true } }))) {
+    return res.status(400).json({ error: 'Selected team does not exist.' });
+  }
+  const doc = await (prisma as any).processDocument.create({ data: parsed.data, include: { team: { select: { id: true, name: true } } } });
   res.status(201).json(doc);
 });
 
 adminRouter.put('/process-docs/:id', async (req, res) => {
   const parsed = processDocSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (parsed.data.teamId && !(await prisma.team.findUnique({ where: { id: parsed.data.teamId }, select: { id: true } }))) {
+    return res.status(400).json({ error: 'Selected team does not exist.' });
+  }
   try {
-    const doc = await (prisma as any).processDocument.update({ where: { id: req.params.id }, data: parsed.data });
+    const doc = await (prisma as any).processDocument.update({
+      where: { id: req.params.id }, data: parsed.data, include: { team: { select: { id: true, name: true } } },
+    });
     res.json(doc);
   } catch { res.status(404).json({ error: 'Process document not found' }); }
 });

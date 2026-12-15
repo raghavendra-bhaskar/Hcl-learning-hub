@@ -151,6 +151,7 @@ export default function CoursePage() {
 
   const accent      = course.accentColor || '#06b6d4';
   const canEdit     = Boolean(course.canEdit);
+  const labAvailable = Boolean(course.lab?.enabled && course.status === 'live');
   const isLight     = theme === 'light';
   const moduleCount = course.weeks?.reduce((a, w) => a + (w.modules?.length || 0), 0) || 0;
   const weekCount   = course.weeks?.length || 0;
@@ -288,8 +289,15 @@ export default function CoursePage() {
                   : 'Quests are being prepared for this course.'}
               </p>
             </div>
-            {slug !== 'ai-quest' && questCount > 0 && (
-              <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={!labAvailable}
+                onClick={() => navigate(`/c/${slug}/lab`)}
+                title={labAvailable ? course.lab.title : 'Lab coming soon'}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border disabled:cursor-not-allowed disabled:opacity-60"
+                style={{ color: accent, borderColor: `${accent}55`, background: `${accent}10` }}>
+                Lab{labAvailable ? '' : ' (Coming soon)'}
+              </button>
+              {slug !== 'ai-quest' && questCount > 0 && <>
                 {/* Keep practice secondary; Start Learning is the primary entry into the course. */}
                 <button onClick={() => navigate(`/c/${slug}/session/practice`)}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-colors"
@@ -301,8 +309,8 @@ export default function CoursePage() {
                   style={{ background: accent, boxShadow: `0 6px 20px ${accent}45` }}>
                   <BookOpen size={14} /> Start Learning
                 </button>
-              </div>
-            )}
+              </>}
+            </div>
           </div>
 
           {questCount === 0 ? (

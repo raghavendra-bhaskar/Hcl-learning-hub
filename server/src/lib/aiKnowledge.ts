@@ -167,7 +167,9 @@ export function buildTutorContext(input: {
 }
 
 export function tutorAnswer(content: string, sources: KnowledgeSource[]) {
-  const answer = content.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+  const answer = content.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)|\[(?:reference|source)\s*:\s*(\d+)\]/gi,
+      (match, code, reference) => code ? match : `[${reference}]`).trim();
   if (!answer) throw new Error('Ollama returned no final answer. Increase max output tokens or select a chat-capable model.');
   const prose = answer.replace(/```[\s\S]*?(?:```|$)|`[^`\n]+`/g, '');
   const references = [...prose.matchAll(/(?:^|[^\w])\[(\d+)\](?!\()/g)].map(match => Number(match[1]));

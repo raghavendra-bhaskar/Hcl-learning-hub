@@ -8,12 +8,14 @@ import { aiRouter } from '../src/routes/ai.js';
 import { prisma } from '../src/lib/prisma.js';
 import { normalizeAiConfig } from '../src/lib/aiProviderConfig.js';
 import type { AuthUser } from '../src/middleware/auth.js';
+import fs from 'node:fs/promises';
 
 interface Generation {
   model: string;
   messages: Array<{ role: string; content: string }>;
   options: { num_predict: number; num_ctx: number };
   think?: boolean | string;
+  keep_alive?: string;
 }
 
 async function setup(context: test.TestContext) {
@@ -22,7 +24,7 @@ async function setup(context: test.TestContext) {
   app.use((req, _res, next) => {
     const role = req.headers['x-test-role'];
     if (role === 'ADMIN' || role === 'USER') {
-      const user: AuthUser = { id: String(req.headers['x-test-user']), role, email: 'test@example.invalid', name: 'Test', managerId: null, source: 'local-user' };
+      const user: AuthUser = { id: String(req.headers['x-test-user']), role, email: 'test@example.invalid', name: 'Test', managerId: null, teamIds: ['team-a'], source: 'local-user' };
       req.user = user;
     }
     next();
@@ -42,7 +44,10 @@ async function setup(context: test.TestContext) {
     answer: 'Pipelines automate deployment [1].',
     doneReason: 'stop',
     requests: [] as string[],
+    timings: [] as Array<{ responseMs: number; status: number; loadMs?: number; generationMs?: number; outputTokens?: number }>,
   };
+  context.mock.method(fs, 'mkdir', async () => undefined);
+  context.mock.method(fs, 'appendFile', async (_file: unknown, line: string) => { state.timings.push(JSON.parse(line)); });
   const original = {
     findSetting: prisma.setting.findUnique, findSettings: prisma.setting.findMany,
     upsertSetting: prisma.setting.upsert, findCourses: prisma.course.findMany,
@@ -71,10 +76,17 @@ async function setup(context: test.TestContext) {
   } });
   Object.assign(prisma.processDocument, { findMany: async (args: Prisma.ProcessDocumentFindManyArgs) => {
     state.processQuery = args;
-    return [
-      { id: 'public', title: 'Escalation process', description: '', tags: 'support', url: 'https://example.invalid/process', knowledgeText: 'Routine context. '.repeat(500) + ' Priority One response target is twenty minutes.' },
-      { id: 'unreviewed', title: 'Unreviewed policy', description: '', tags: 'Needs Review', url: 'https://example.invalid/draft', knowledgeText: 'UNREVIEWED_SECRET_MUST_NOT_BE_SENT' },
+    const processDocuments = [
+      { id: 'team-a', title: 'Escalation process', description: '', tags: 'support', url: 'https://example.invalid/process', knowledgeText: 'Routine context. '.repeat(500) + ' Priority One response target is twenty minutes.', visibility: 'TEAM_ONLY', teamId: 'team-a', isRestricted: false, isArchived: false },
+      { id: 'unreviewed', title: 'Unreviewed policy', description: '', tags: 'Needs Review', url: 'https://example.invalid/draft', knowledgeText: 'UNREVIEWED_SECRET_MUST_NOT_BE_SENT', visibility: 'TEAM_ONLY', teamId: 'team-a', isRestricted: false, isArchived: false },
+      { id: 'team-b-secret', title: 'Team B private policy', description: '', tags: 'support', url: 'https://example.invalid/team-b', knowledgeText: 'TEAM_B_SECRET_MUST_NOT_BE_SENT', visibility: 'TEAM_ONLY', teamId: 'team-b', isRestricted: false, isArchived: false },
+      { id: 'global-secret', title: 'Global process', description: '', tags: 'support', url: 'https://example.invalid/global', knowledgeText: 'GLOBAL_SECRET_MUST_NOT_BE_SENT', visibility: 'GLOBAL', teamId: null, isRestricted: false, isArchived: false },
     ];
+    return processDocuments.filter(document =>
+      args.where?.isRestricted !== false || !document.isRestricted)
+      .filter(document => args.where?.isArchived !== false || !document.isArchived)
+      .filter(document => !args.where?.visibility || document.visibility === args.where.visibility)
+      .filter(document => !args.where?.teamId?.in || args.where.teamId.in.includes(document.teamId || ''));
   } });
   context.mock.method(globalThis, 'fetch', async (input: string | URL | Request, options?: RequestInit) => {
     const url = String(input);
@@ -88,7 +100,8 @@ async function setup(context: test.TestContext) {
     }
     if (url.endsWith('/api/chat')) {
       state.generation = JSON.parse(String(options?.body));
-      return Response.json({ message: { content: state.answer, thinking: 'PRIVATE_THINKING' }, done_reason: state.doneReason });
+      return Response.json({ message: { content: state.answer, thinking: 'PRIVATE_THINKING' }, done_reason: state.doneReason,
+        load_duration: 1_500_000_000, prompt_eval_duration: 500_000_000, eval_duration: 2_000_000_000, eval_count: 50 });
     }
     return Response.json({ models: [{ name: 'local-chat' }] });
   });
@@ -132,11 +145,18 @@ test('course chat uses selected evidence, supported reasoning, full output budge
   assert.equal(state.generation?.think, 'high');
   assert.equal(state.generation?.options.num_predict, 2048);
   assert.equal(state.generation?.options.num_ctx, 8192);
+  assert.equal(state.generation?.keep_alive, '30m');
+  assert.ok(result.responseMs >= 0);
+  assert.equal(result.model, undefined);
+  assert.equal(state.timings.at(-1)?.loadMs, 1500);
+  assert.equal(state.timings.at(-1)?.generationMs, 2000);
+  assert.equal(state.timings.at(-1)?.outputTokens, 50);
   assert.match(state.generation?.messages[0].content || '', /Learning pace: step-by-step/);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_THINKING/);
   assert.equal((await request('/chat', 'POST', 'USER', chat, 'rate-limit-user')).status, 429);
   state.config.integrations[0].enabled = false;
   assert.equal((await request('/chat', 'POST', 'USER', chat)).status, 503);
+  assert.equal(state.timings.at(-1)?.status, 503);
 });
 
 test('no-match technical questions use labelled model knowledge without fallback citations or web calls', async context => {
@@ -162,9 +182,16 @@ test('help retrieves reviewed process passages and reports incomplete answers ex
   const response = await request('/chat', 'POST', 'USER', { mode: 'help', message: 'What is the Priority One response target?' });
   assert.equal(response.status, 200);
   const result = await response.json();
-  assert.deepEqual(state.processQuery?.where, { isRestricted: false, isArchived: false });
+  assert.deepEqual(state.processQuery?.where, {
+    isRestricted: false,
+    isArchived: false,
+    visibility: 'TEAM_ONLY',
+    teamId: { in: ['team-a'] },
+  });
   assert.match(state.generation?.messages[0].content || '', /twenty minutes/);
   assert.doesNotMatch(state.generation?.messages[0].content || '', /UNREVIEWED_SECRET_MUST_NOT_BE_SENT/);
+  assert.doesNotMatch(state.generation?.messages[0].content || '', /TEAM_B_SECRET_MUST_NOT_BE_SENT/);
+  assert.doesNotMatch(state.generation?.messages[0].content || '', /GLOBAL_SECRET_MUST_NOT_BE_SENT/);
   assert.equal(result.truncated, true);
   assert.equal(result.sources[0].url, 'https://example.invalid/process');
 });

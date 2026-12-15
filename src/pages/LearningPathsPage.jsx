@@ -70,7 +70,7 @@ export default function LearningPathsPage() {
       <header className="sticky top-0 z-40 backdrop-blur-md border-b"
         style={{ background: isLight ? 'rgba(203,213,225,0.94)' : 'rgba(3,10,20,0.92)', borderColor: isLight ? 'rgba(71,85,105,0.22)' : 'rgba(255,255,255,0.05)' }}>
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center gap-4">
-          <button onClick={() => navigate(-1)}
+          <button onClick={() => navigate('/courses')}
             className={`flex items-center gap-1.5 text-xs transition-colors ${isLight ? 'text-slate-600 hover:text-slate-900' : 'text-slate-400 hover:text-white'}`}>
             <ArrowLeft size={14} /> Back
           </button>

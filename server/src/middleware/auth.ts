@@ -9,6 +9,7 @@ import type { Role } from '@prisma/client';
 import { z } from 'zod';
 import { fetchOktaDirectoryUser, getOktaProfileName, upsertOktaManager, type OktaDirectoryConfig, type OktaDirectoryUser } from '../lib/oktaProfiles.js';
 import { getOktaRole, preserveHigherRole } from '../lib/roles.js';
+import { syncOktaTeamMemberships } from '../lib/teamAccess.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OIDC_CONFIG_PATH = join(__dirname, '../../data/oidc-config.json');
@@ -29,6 +30,7 @@ export interface AuthUser {
   name: string;
   role: Role;
   managerId: string | null;
+  teamIds: string[];
   source: 'okta' | 'local-admin' | 'local-user';
 }
 
@@ -245,6 +247,7 @@ export async function upsertUserFromOkta(claims: Record<string, unknown>, direct
       managerId: manager?.id ?? undefined,
     },
   });
+  await syncOktaTeamMemberships(user.id, claims.groups);
 
   // Keep UserManager table in sync so all-learners queries work correctly
   if (manager) {
@@ -292,12 +295,17 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       if (!user) throw new Error('User not found. Please log in again.');
     }
 
+    const memberships = await prisma.userTeam.findMany({
+      where: { userId: user.id },
+      select: { teamId: true },
+    });
     req.user = {
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role,
       managerId: user.managerId,
+      teamIds: memberships.map(membership => membership.teamId),
       source,
     };
     next();

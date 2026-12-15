@@ -50,7 +50,7 @@ test('new quests and legacy search links receive one replaceable default while c
   const defaultResource = withDefaultQuestVideo([]);
   assert.equal(defaultResource.length, 1);
   assert.equal(defaultResource[0].url, DEFAULT_QUEST_VIDEO_URL);
-  assert.equal(getEmbedUrl(defaultResource[0]), 'https://drive.google.com/file/d/1SQQvrj2hn46poviNmip_jrh-Aza3EFMi/preview');
+  assert.equal(getEmbedUrl(defaultResource[0]), 'https://drive.google.com/file/d/10z3oG3SImwqMedaqB2M9VzppYF9CHPxB/preview');
   const custom = { type: 'video', label: 'DevOps Loop Overview', url: 'https://drive.google.com/file/d/111snDr-ydQbnhOfurwK_hSwoslzl5xjl/view?usp=sharing', order: 0 };
   const original = [custom, { type: 'youtube', label: 'Old search', url: search, order: 1 }, { type: 'playlist', label: 'Another search', url: search, order: 2 }];
   const replaced = withDefaultQuestVideo(original);

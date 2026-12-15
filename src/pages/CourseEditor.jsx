@@ -1182,6 +1182,7 @@ export default function CourseEditor() {
   const [addingWeek, setAddingWeek]   = useState(false);
   const [newWeekTitle, setNewWeekTitle] = useState('');
   const [savingWeek, setSavingWeek]   = useState(false);
+  const [editingLab, setEditingLab] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -1266,10 +1267,10 @@ export default function CourseEditor() {
 
       <div className="max-w-4xl mx-auto px-4 pt-8">
         {/* Course info */}
-        {course && <CourseInfoPanel course={course} onUpdate={c => setCourse(c)} isLight={isLight} />}
+        {course && <CourseInfoPanel course={course} onUpdate={c => setCourse(previous => ({ ...previous, ...c }))} isLight={isLight} />}
 
         {/* Help session */}
-        {course && <HelpSessionPanel course={course} onUpdate={c => setCourse(c)} isLight={isLight} />}
+        {course && <HelpSessionPanel course={course} onUpdate={c => setCourse(previous => ({ ...previous, ...c }))} isLight={isLight} />}
 
         {course && <AICourseOutlinePanel course={course} weeks={weeks} onCreated={created => setWeeks(created)} isLight={isLight} />}
 
@@ -1322,7 +1323,9 @@ export default function CourseEditor() {
         </div>
 
         {/* ── Quest Editor ─────────────────────────────────────────────────── */}
-        {course && <QuestEditorPanel course={course} weeks={weeks} accent={accent} />}
+        {course && <QuestEditorPanel course={course} weeks={weeks} accent={accent} onEditLab={() => setEditingLab(true)} />}
+        {course && (editingLab || course.lab) && <CourseLabEditor key={course.id} course={course} isLight={isLight}
+          onSave={lab => { setCourse(previous => ({ ...previous, lab })); setEditingLab(false); }} />}
       </div>
     </div>
   );
@@ -1656,7 +1659,127 @@ function QuestForm({ initialData, courseId, order = 0, weeks = [], onSave, onCan
   );
 }
 
-function QuestEditorPanel({ course, weeks, accent }) {
+function CourseLabEditor({ course, isLight, onSave }) {
+  const navigate = useNavigate();
+  const [lab, setLab] = useState(() => ({
+    title: `${course.title} Lab`.slice(0, 120), description: '', enabled: false,
+    launchUrl: 'https://ccsdevopssupport.prod.hclpnp.com/', durationMinutes: 90,
+    difficulty: 'Intermediate', overview: '', objectives: '', setup: '', completion: '', tasks: [],
+    ...course.lab,
+  }));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const formRef = useRef(null);
+  useEffect(() => {
+    if (!course.lab || window.location.hash === '#course-lab-editor') formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+  const save = async event => {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    setSaved(false);
+    try {
+      const result = await api.put(`/courses-api/${course.id}/lab`, lab);
+      setLab(result);
+      onSave(result);
+      setSaved(true);
+      setDirty(false);
+    } catch (error) { setError(error.message || 'Could not save Lab'); }
+    finally { setSaving(false); }
+  };
+  const change = (field, value) => { setLab(previous => ({ ...previous, [field]: value })); setSaved(false); setDirty(true); };
+  const changeTask = (id, field, value) => {
+    setLab(previous => ({ ...previous, tasks: previous.tasks.map(task => task.id === id ? { ...task, [field]: value } : task) }));
+    setSaved(false);
+    setDirty(true);
+  };
+  const moveTask = (index, direction) => {
+    const tasks = [...lab.tasks];
+    [tasks[index], tasks[index + direction]] = [tasks[index + direction], tasks[index]];
+    change('tasks', tasks);
+  };
+  return (
+    <form id="course-lab-editor" ref={formRef} onSubmit={save} className={`mt-8 scroll-mt-24 rounded-2xl border p-5 space-y-4 ${isLight ? 'border-slate-300 text-slate-900' : 'border-white/10 text-slate-200'}`}>
+      <h2 className="font-orbitron text-lg font-bold">Course Lab</h2>
+      <label className="block text-xs">Lab title
+        <input value={lab.title} onChange={event => change('title', event.target.value)} required maxLength={120}
+          className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+      </label>
+      <label className="block text-xs">Description
+        <textarea value={lab.description} onChange={event => change('description', event.target.value)} maxLength={4000} rows={3}
+          className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+      </label>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block text-xs">Estimated duration (minutes)
+          <input type="number" min={1} max={1440} required value={lab.durationMinutes}
+            onChange={event => change('durationMinutes', event.target.value === '' ? '' : Number(event.target.value))}
+            className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+        </label>
+        <label className="block text-xs">Difficulty
+          <select value={lab.difficulty} onChange={event => change('difficulty', event.target.value)}
+            className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle}>
+            {['Beginner', 'Intermediate', 'Advanced'].map(level => <option key={level}>{level}</option>)}
+          </select>
+        </label>
+      </div>
+      <label className="block text-xs">Start Lab URL (HTTPS)
+        <input type="url" required maxLength={1000} value={lab.launchUrl} onChange={event => change('launchUrl', event.target.value)}
+          className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+      </label>
+      {[
+        ['overview', 'Overview', 12000],
+        ['objectives', 'Objectives (one per line)', 8000],
+        ['setup', 'Setup and requirements', 12000],
+        ['completion', 'Completion instructions', 8000],
+      ].map(([field, label, maxLength]) => <label key={field} className="block text-xs">{label}
+        <textarea value={lab[field]} onChange={event => change(field, event.target.value)} maxLength={maxLength} rows={4}
+          className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+      </label>)}
+      <section aria-label="Lab tasks" className="space-y-4">
+        <h3 className="text-sm font-bold">Lab tasks ({lab.tasks.length})</h3>
+        <p className="text-xs text-slate-500">Add tasks one at a time. Instructions are plain text; line breaks, lists, and pasted commands are preserved.</p>
+        {lab.tasks.map((task, index) => <fieldset key={task.id} className={`min-w-0 rounded-xl border p-4 space-y-3 ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
+          <legend className="px-2 text-xs font-semibold">Task {index + 1}</legend>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={index === 0} aria-label={`Move task ${index + 1} up`}
+              onClick={() => moveTask(index, -1)} className="rounded-lg border px-2 py-1 text-xs disabled:opacity-30"><ChevronUp size={14} /></button>
+            <button type="button" disabled={index === lab.tasks.length - 1} aria-label={`Move task ${index + 1} down`}
+              onClick={() => moveTask(index, 1)} className="rounded-lg border px-2 py-1 text-xs disabled:opacity-30"><ChevronDown size={14} /></button>
+            <button type="button" onClick={() => change('tasks', lab.tasks.filter(item => item.id !== task.id))}
+              className="ml-auto rounded-lg border border-red-500/30 px-3 py-1 text-xs text-red-500">Remove task {index + 1}</button>
+          </div>
+          <label className="block text-xs">Task {index + 1} title
+            <input required maxLength={160} value={task.title} onChange={event => changeTask(task.id, 'title', event.target.value)}
+              className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+          </label>
+          <label className="block text-xs">Task {index + 1} instructions
+            <textarea rows={6} maxLength={20000} value={task.instructions} onChange={event => changeTask(task.id, 'instructions', event.target.value)}
+              className="mt-2 w-full rounded-lg px-3 py-2 text-sm" style={inputStyle} />
+          </label>
+        </fieldset>)}
+        <button type="button" disabled={lab.tasks.length >= 100}
+          onClick={() => change('tasks', [...lab.tasks, { id: uid(), title: 'New task', instructions: '' }])}
+          className="rounded-xl border border-cyan-500/40 px-4 py-2 text-xs font-bold text-cyan-500 disabled:opacity-40">Add Task</button>
+      </section>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={lab.enabled} onChange={event => change('enabled', event.target.checked)} />
+        Enable Lab for learners
+      </label>
+      <p className="text-xs text-slate-500">When enabled on a Live course, Lab opens the instructions page. Start Lab opens the saved URL in a new tab. No timer, automatic task grading, or course-progress changes are enabled.</p>
+      {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+      {saved && <p role="status" className="text-sm text-emerald-500">Lab saved</p>}
+      <button disabled={saving || !lab.title.trim()} className="rounded-xl bg-cyan-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-40">
+        {saving ? 'Saving...' : 'Save Lab'}
+      </button>
+      {course.lab && <button type="button" disabled={saving || dirty} onClick={() => navigate(`/c/${course.slug}/lab`)}
+        className="ml-2 rounded-xl border border-cyan-500/40 px-4 py-2 text-xs font-bold text-cyan-500 disabled:opacity-40">Preview saved Lab</button>}
+    </form>
+  );
+}
+
+function QuestEditorPanel({ course, weeks, accent, onEditLab }) {
   const { theme } = useAppStore();
   const isLight = theme === 'light';
   const [quests, setQuests] = useState([]);
@@ -1705,6 +1828,7 @@ function QuestEditorPanel({ course, weeks, accent }) {
             {quests.length} quest{quests.length !== 1 ? 's' : ''}
           </span>
         </div>
+        <div className="flex flex-wrap gap-2">
         {!addingQuest && (
           <button onClick={() => setAddingQuest(true)}
             className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white"
@@ -1712,6 +1836,11 @@ function QuestEditorPanel({ course, weeks, accent }) {
             <Plus size={13} /> Add Quest
           </button>
         )}
+        {!course.lab && <button onClick={onEditLab}
+          className={`flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold ${isLight ? 'border-slate-300 text-slate-700' : 'border-white/20 text-slate-200'}`}>
+          <Plus size={13} /> Add Lab
+        </button>}
+        </div>
       </div>
 
       <p className={`text-xs mb-5 ${isLight ? 'text-slate-600' : 'text-slate-600'}`}>

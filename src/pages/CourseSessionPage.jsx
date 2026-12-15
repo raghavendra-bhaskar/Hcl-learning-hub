@@ -606,9 +606,9 @@ export default function CourseSessionPage() {
             ) : (
               <div className="flex-1 flex items-center justify-center p-6 text-center text-sm text-slate-500">No notes or video are attached. Continuing shortly.</div>
             )}
-            {phase === 'learn' && <div className={`flex items-center gap-2 border-t px-4 py-3 ${panelBorder}`}>
+            {phase === 'learn' && <div className={`flex items-center justify-between gap-2 border-t px-4 py-3 ${panelBorder}`}>
               <button onClick={() => goToStep(stepIndex - 1)} disabled={stepIndex === 0} className={`rounded-lg border px-4 py-2.5 text-sm font-semibold disabled:opacity-30 ${panelBorder} ${bodyText}`}>Previous</button>
-              <span className="flex-1 text-center text-xs text-slate-500">{selectedResource ? 'Video controls available' : currentStep.content.trim() ? 'Lesson notes' : 'No lesson content'}</span>
+              {!selectedResource && <span className="flex-1 text-center text-xs text-slate-500">{currentStep.content.trim() ? 'Lesson notes' : 'No lesson content'}</span>}
               <button onClick={currentStep.type === 'quiz' ? skipQuiz : advanceStep} className="inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold text-white" style={{ background: accent }}>Next <ChevronRight size={15} /></button>
             </div>}
             {phase === 'quiz' && <div className={`flex items-center gap-2 border-t px-4 py-3 ${panelBorder}`}>

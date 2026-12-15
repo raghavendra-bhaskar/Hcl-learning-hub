@@ -1,4 +1,4 @@
-export const DEFAULT_QUEST_VIDEO_URL = 'https://drive.google.com/file/d/1SQQvrj2hn46poviNmip_jrh-Aza3EFMi/view?usp=vids_web';
+export const DEFAULT_QUEST_VIDEO_URL = 'https://drive.google.com/file/d/10z3oG3SImwqMedaqB2M9VzppYF9CHPxB/view?usp=drive_link';
 export const DEFAULT_QUEST_VIDEO_LABEL = 'Course video (replace in Quest Editor)';
 
 type QuestResource = { type: string; label: string; url: string; order: number };

@@ -54,7 +54,7 @@ const iStyle  = { background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(
 const iFocus  = (e) => (e.target.style.border = '1px solid rgba(6,182,212,0.5)');
 const iBlur   = (e) => (e.target.style.border = '1px solid rgba(255,255,255,0.08)');
 
-// ── Controlled desk lamp — pull to reveal the login form ─────────────────────
+// ── Controlled desk lamp — click to reveal the login form ───────────────────
 function DeskLamp({ on, onToggle }) {
   const [cordPull, setCordPull] = useState(false);
 
@@ -172,7 +172,7 @@ function DeskLamp({ on, onToggle }) {
         transition: 'color 0.5s ease',
         marginTop: 10, userSelect: 'none',
       }}>
-        {on ? 'click to turn off' : 'pull to turn on'}
+        {on ? 'click to turn off' : 'click to turn on'}
       </p>
     </div>
   );

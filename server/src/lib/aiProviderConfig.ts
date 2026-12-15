@@ -55,7 +55,7 @@ export function buildDefaultAiIntegration(overrides: Partial<z.infer<typeof aiIn
     id: overrides.id || randomUUID(),
     name: overrides.name || getProviderDefaultName(provider),
     provider,
-    endpoint: overrides.endpoint || 'http://localhost:11434',
+    endpoint: overrides.endpoint || 'http://hclswl2learninghub:11434',
     apiKey: overrides.apiKey || '',
     model: overrides.model || '',
     maxOutputTokens: overrides.maxOutputTokens ?? 2048,
@@ -75,7 +75,7 @@ export function normalizeAiConfig(raw: unknown) {
     const legacy = raw as { provider?: string; endpoint?: string; model?: string; enabled?: boolean };
     const integration = buildDefaultAiIntegration({
       provider: legacy.provider === 'ollama' ? 'ollama' : 'ollama',
-      endpoint: legacy.endpoint || 'http://localhost:11434',
+      endpoint: legacy.endpoint || 'http://hclswl2learninghub:11434',
       model: legacy.model || '',
       enabled: Boolean(legacy.enabled),
     });

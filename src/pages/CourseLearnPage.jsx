@@ -356,7 +356,15 @@ export default function CourseLearnPage() {
                       const index = slideResources.findIndex(resource => resource.id === frameResource?.id);
                       setActiveResource(slideResources[Math.max(0, index - 1)]);
                     }} disabled={slideResources[0]?.id === frameResource?.id}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-40 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                      className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-[11px] font-bold transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                      style={{
+                        background: `${accent}12`,
+                        borderColor: `${accent}80`,
+                        color: accent,
+                        '--tw-ring-color': accent,
+                        '--tw-ring-offset-color': isLight ? '#ffffff' : '#020617',
+                      }}>
+                      <ChevronLeft size={14} />
                       Previous resource
                     </button>
                     <span className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-slate-600'}`}>
@@ -367,8 +375,16 @@ export default function CourseLearnPage() {
                       const index = slideResources.findIndex(resource => resource.id === frameResource?.id);
                       setActiveResource(slideResources[Math.min(slideResources.length - 1, index + 1)]);
                     }} disabled={resourceCompleted && slideResources[slideResources.length - 1]?.id === frameResource?.id}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-40 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                      className="inline-flex items-center gap-1 rounded-lg px-4 py-2 text-[11px] font-bold text-white transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                      style={{
+                        background: `linear-gradient(135deg, ${accent}, ${accent}cc)`,
+                        border: `1px solid ${accent}`,
+                        boxShadow: `0 3px 14px ${accent}45`,
+                        '--tw-ring-color': accent,
+                        '--tw-ring-offset-color': isLight ? '#ffffff' : '#020617',
+                      }}>
                       {slideResources[slideResources.length - 1]?.id !== frameResource?.id ? 'Next resource' : resourceCompleted ? 'Resource completed' : 'Complete resource'}
+                      <ChevronRight size={14} />
                     </button>
                   </div>
                 )}

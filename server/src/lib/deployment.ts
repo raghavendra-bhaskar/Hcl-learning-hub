@@ -664,10 +664,9 @@ function ensureRunnableScript(scriptPath: string) {
   if (!existsSync(scriptPath)) throw new Error(`Deployment script not found: ${scriptPath}`);
   if (process.platform === 'win32') throw new Error('Deployment actions can only be started from the Linux VM runtime. Use the preview here, then run the script on the VM.');
   try {
-    chmodSync(scriptPath, 0o755);
-  } catch {
-    // The VM upgrade path already retries permission normalization inside sync.sh, so a chmod
-    // failure here should not block preview-driven upgrades unless the script is missing.
+    chmodSync(scriptPath, (statSync(scriptPath).mode & 0o7777) | 0o100);
+  } catch (error) {
+    console.warn('[deployment] Could not add owner execute permission; invoking script through bash:', error);
   }
 }
 

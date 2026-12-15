@@ -19,7 +19,7 @@ function makeIntegration(overrides = {}) {
     id: overrides.id || (globalThis.crypto?.randomUUID?.() || `ai-${Date.now()}`),
     name: overrides.name || 'New AI Provider',
     provider: overrides.provider || 'ollama',
-    endpoint: overrides.endpoint || 'http://localhost:11434',
+    endpoint: overrides.endpoint || 'http://hclswl2learninghub:11434',
     apiKey: overrides.apiKey || '',
     model: overrides.model || '',
     maxOutputTokens: overrides.maxOutputTokens || 2048,
@@ -119,7 +119,7 @@ export default function AIProviderTab() {
   const beginAddIntegration = () => {
     const provider = 'ollama';
     setSelectedId('');
-    setDraft(makeIntegration({ name: 'New Ollama Integration', provider, endpoint: 'http://localhost:11434' }));
+    setDraft(makeIntegration({ name: 'New Ollama Integration', provider }));
     setModels([]);
     setDiscoveryError('');
     setSaved(false);
@@ -274,7 +274,7 @@ export default function AIProviderTab() {
         </div>
         <label className={`block text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>API Endpoint
           <input type="url" value={draft.endpoint} onChange={event => change('endpoint', event.target.value)} required maxLength={500}
-            disabled={saving} placeholder="http://localhost:11434" className={`${inputClass} mt-2`} />
+            disabled={saving} placeholder="http://hclswl2learninghub:11434" className={`${inputClass} mt-2`} />
         </label>
         {selectedOption?.needsApiKey && <label className={`block text-sm ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>API Key
           <input type="password" value={draft.apiKey} onChange={event => change('apiKey', event.target.value)} maxLength={4000}

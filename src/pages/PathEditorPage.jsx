@@ -593,7 +593,7 @@ export default function PathEditorPage() {
         />
       )}
 
-      <div className="fixed bottom-4 right-4 z-40">
+      <div className="fixed bottom-4 right-16 sm:right-[22%] z-40">
         <button onClick={() => navigate('/my-paths')}
           className="flex items-center gap-1.5 text-xs font-bold text-white px-5 py-3 rounded-2xl transition-all hover:opacity-90 shadow-2xl"
           style={{ background: 'linear-gradient(135deg,#7c3aed,#06b6d4)', border: '1px solid rgba(167,139,250,0.45)' }}>

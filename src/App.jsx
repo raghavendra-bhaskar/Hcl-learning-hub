@@ -21,6 +21,7 @@ import AdminPanel from './pages/AdminPanel.jsx';
 import LearnerTracker from './pages/LearnerTracker.jsx';
 import CoursePage from './pages/CoursePage.jsx';
 import CoursePathPage from './pages/CoursePathPage.jsx';
+import CourseLabPage from './pages/CourseLabPage.jsx';
 import CourseQuestsPage from './pages/CourseQuestsPage.jsx';
 import CourseQuizPage from './pages/CourseQuizPage.jsx';
 import CourseLearnPage from './pages/CourseLearnPage.jsx';
@@ -193,6 +194,7 @@ function AppShell() {
           <Route path="/learning-path"  element={<AuthGuard><AIQuestCoursePathPage /></AuthGuard>} />
           <Route path="/c/:slug"                    element={<AuthGuard><CoursePage /></AuthGuard>} />
           <Route path="/c/:slug/learning-path"      element={<AuthGuard><CoursePathPage /></AuthGuard>} />
+          <Route path="/c/:slug/lab"                element={<AuthGuard><CourseLabPage /></AuthGuard>} />
           <Route path="/c/:slug/quests"             element={<AuthGuard><CourseQuestsPage /></AuthGuard>} />
           <Route path="/c/:slug/quiz/:questId"      element={<AuthGuard><CourseQuizPage /></AuthGuard>} />
           <Route path="/c/:slug/learn/:questId"     element={<AuthGuard><CourseLearnPage /></AuthGuard>} />

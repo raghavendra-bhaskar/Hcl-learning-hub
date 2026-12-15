@@ -2,7 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { discoverModels, getThinkingOption, inspectLocalChatModel, normalizeEndpoint, ollamaRequest } from '../src/lib/ollama.js';
 import { buildTutorContext, chunkSource, courseSources, retrievalQuestion, retrieveSources, tutorAnswer, tutorSystemPrompt } from '../src/lib/aiKnowledge.js';
-import { getTutorResponseOptions } from '../src/lib/aiProviderConfig.js';
+import { getTutorResponseOptions, normalizeAiConfig } from '../src/lib/aiProviderConfig.js';
+
+test('AI defaults use the Hub hostname while saved legacy and multi-provider endpoints survive normalization', () => {
+  assert.equal(normalizeAiConfig(null).integrations[0].endpoint, 'http://hclswl2learninghub:11434');
+  const legacy = normalizeAiConfig({ provider: 'ollama', endpoint: 'http://custom-host:11434', model: 'local-chat', enabled: true });
+  assert.equal(legacy.integrations[0].endpoint, 'http://custom-host:11434');
+  assert.deepEqual(normalizeAiConfig(legacy), legacy);
+  const local = normalizeAiConfig({ provider: 'ollama', endpoint: 'http://localhost:11434', enabled: false });
+  assert.equal(normalizeAiConfig(local).integrations[0].endpoint, 'http://localhost:11434');
+});
 
 test('Ollama endpoints allow local servers but reject credentials and non-origin URLs', () => {
   assert.equal(normalizeEndpoint('http://localhost:11434/'), 'http://localhost:11434');
@@ -94,9 +103,23 @@ test('answers expose only cited references, reject invented references, and do n
   assert.doesNotMatch(parsed.answer, /Private reasoning|<think>/);
   assert.deepEqual(parsed.sources, [{ reference: 2, title: 'Test', url: '/c/test' }]);
   assert.equal(parsed.grounding, 'hub-assisted');
+  assert.deepEqual(tutorAnswer('Run tests [reference:2].', sources).sources, parsed.sources);
+  assert.throws(() => tutorAnswer('Invented policy [reference:99].', sources), /invalid source citation/);
   assert.throws(() => tutorAnswer('Invented policy [9].', sources), /invalid source citation/);
   assert.throws(() => tutorAnswer('<think>Unfinished private reasoning', sources), /no final answer/);
   assert.equal(tutorAnswer('General technical guidance: test before deployment.', []).grounding, 'uncited');
+});
+
+test('chat reuses recent capabilities but explicit model validation always refreshes them', async context => {
+  const fetchMock = context.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ capabilities: ['completion'], model_info: { 'llama.context_length': 8192 } }));
+  await inspectLocalChatModel('http://cache-test:11434', 'cache-model', true);
+  await inspectLocalChatModel('http://cache-test:11434', 'cache-model', true);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  await inspectLocalChatModel('http://cache-test:11434', 'cache-model');
+  assert.equal(fetchMock.mock.callCount(), 2);
+  await inspectLocalChatModel('http://cache-test:11434', 'other-model', true);
+  assert.equal(fetchMock.mock.callCount(), 3);
 });
 
 test('local model validation rejects cloud and embedding models before inference', async context => {

@@ -85,7 +85,13 @@ const modelInfoSchema = z.object({
   remote_model: z.string().optional(),
 });
 
-export async function inspectLocalChatModel(endpoint: string, model: string) {
+type LocalModelInfo = { contextLength: number | null; parameterSize: string | null; thinkingValues: Array<boolean | string> };
+const modelInfoCache = new Map<string, { expiresAt: number; info: LocalModelInfo }>();
+
+export async function inspectLocalChatModel(endpoint: string, model: string, reuseRecent = false): Promise<LocalModelInfo> {
+  const cacheKey = JSON.stringify([normalizeEndpoint(endpoint), model]);
+  const cached = modelInfoCache.get(cacheKey);
+  if (reuseRecent && cached && cached.expiresAt > Date.now()) return cached.info;
   const parsed = modelInfoSchema.safeParse(await ollamaRequest(endpoint, '/api/show', { model }));
   if (!parsed.success) throw new Error('Ollama did not return model capabilities. Update Ollama and select an installed chat model.');
   const info = parsed.data;
@@ -96,11 +102,18 @@ export async function inspectLocalChatModel(endpoint: string, model: string) {
   const contextLengths = Object.entries(info.model_info)
     .filter(([key, value]) => key.endsWith('.context_length') && typeof value === 'number' && value > 0)
     .map(([, value]) => Number(value));
-  return {
+  const result = {
     contextLength: contextLengths.length ? Math.min(...contextLengths) : null,
     parameterSize: info.details?.parameter_size || null,
     thinkingValues: info.thinking?.values || [],
   };
+  if (reuseRecent) {
+    for (const [key, entry] of modelInfoCache) if (entry.expiresAt <= Date.now()) modelInfoCache.delete(key);
+    const oldestKey = modelInfoCache.keys().next().value;
+    if (modelInfoCache.size >= 16 && oldestKey) modelInfoCache.delete(oldestKey);
+    modelInfoCache.set(cacheKey, { expiresAt: Date.now() + 60_000, info: result });
+  }
+  return result;
 }
 
 export function getThinkingOption(values: Array<boolean | string>, reasoning: 'automatic' | 'low' | 'medium' | 'high') {

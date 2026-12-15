@@ -4,7 +4,7 @@ import QuestLaunchSequence from './QuestLaunchSequence.jsx';
 import { useAppStore } from '../App.jsx';
 
 const COURSE_LAUNCH_KEY       = 'hcl-launch-route';
-const DB_COURSE_ROUTE       = /^\/c\/([^/]+)(?:\/(quests|learning-path|quiz|learn))?(?:\/.*)?$/;
+const DB_COURSE_ROUTE       = /^\/c\/([^/]+)(?:\/(quests|learning-path|quiz|learn|lab))?(?:\/.*)?$/;
 
 function resolveLaunch(pathname, dbCourses) {
   if (pathname === '/ai-quest') {

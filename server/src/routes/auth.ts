@@ -81,7 +81,6 @@ authRouter.post('/okta/callback', async (req, res) => {
           if (userinfo.sub !== payload.sub) throw new Error('Okta userinfo subject does not match the ID token');
           // userinfo wins for custom claims; ID token wins for standard JWT fields
           mergedClaims = { ...mergedClaims, ...userinfo, sub: payload.sub };
-          console.log('[auth] userinfo claims for', userinfo['email'], ':', JSON.stringify(userinfo, null, 2));
           console.log('[auth] manager =', userinfo['manager'], '| managerId =', userinfo['managerId'],
             '| managerEmail =', userinfo['managerEmail'], '| manager_email =', userinfo['manager_email']);
         } else {

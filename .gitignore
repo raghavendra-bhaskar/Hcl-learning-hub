@@ -8,6 +8,7 @@ certs/
 
 # Server runtime data — contains oidc-config.json (Okta secrets), uploaded avatars, etc.
 server/data/
+data/ai-query-timings.jsonl
 
 # Environment files — contain DB credentials and JWT secrets (templates are OK to commit)
 server/.env

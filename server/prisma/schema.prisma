@@ -35,11 +35,34 @@ model User {
 
   assignedManagers UserManager[]   @relation("LearnerManagers")
   managedLearners  UserManager[]   @relation("ManagedLearners")
+  teams            UserTeam[]
   progress         Progress[]
   badges           Badge[]
   certifications   Certification[]
 
   @@index([managerId])
+}
+
+model Team {
+  id              String           @id @default(cuid())
+  name            String           @unique
+  oktaGroup       String?          @unique
+  driveFolderId   String?
+  memberships     UserTeam[]
+  processDocuments ProcessDocument[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model UserTeam {
+  userId String
+  teamId String
+  source String   @default("OKTA")   // OKTA | ADMIN
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  team   Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([userId, teamId])
+  @@index([teamId])
 }
 
 model UserManager {
@@ -219,9 +242,14 @@ model ProcessDocument {
   knowledgeText String?                 // AI-readable summary / policy content
   isArchived    Boolean  @default(false)
   isRestricted  Boolean  @default(false)
+  visibility    String   @default("TEAM_ONLY") // GLOBAL | TEAM_ONLY
+  teamId        String?
+  team          Team?    @relation(fields: [teamId], references: [id], onDelete: SetNull)
   order         Int      @default(0)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
+  @@index([visibility, teamId])
 }
 
 model Certification {

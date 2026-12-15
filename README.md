@@ -16,9 +16,21 @@ The first-time onboarding walkthrough introduces these three learning areas, sce
 Continuous learning plays quest resources in sequence, with each quest's quiz available afterward. Slides and standalone scenarios remain available in individual quest lessons, but are not included in the continuous-learning resource list.
 After the final question in an individual quest quiz, **Return to Course** opens that course's overview; **Next Quest** opens the following quest's lesson when one exists.
 
+Learning Paths **Back** goes directly to the Course Hub rather than revisiting the editor. The path editor's **Done** action is offset from the bottom-right Help control.
+
+Each course can have one Lab, managed with **Add Lab** beside **Add Quest** in the course editor. Edit its title, description, estimated duration, difficulty, overview, objectives, setup, completion instructions, and ordered tasks. **Add Task** adds one task at a time; tasks can be edited, removed, or moved up/down. Instructions are plain text with preserved line breaks, not HTML or Markdown. Save before using **Preview saved Lab**.
+
+Enable the Lab when ready to publish it on a Live course. The course's Lab button appears before **Practice All Quests** and opens `/c/:slug/lab`, with setup and launch controls, central instructions, and task navigation. Disabled Labs remain Coming Soon; editors can preview them. **Start Lab** opens the saved HTTPS URL in a new tab (default: `https://ccsdevopssupport.prod.hclpnp.com/`). The Hub does not provision environments, expose credentials, run a countdown, or automatically grade tasks. Labs do not affect course completion.
+
+Migration `20261204090000_course_lab_instructions` adds an editable DevOps Loop sample. It preserves existing Lab fields and publication state, adding only missing sample fields; a new sample is unpublished until enabled in the editor. Other courses are unchanged. Existing three-field Lab configurations remain compatible and gain empty instructions/tasks plus the default launch URL when loaded.
+
 Quest edits preserve existing non-playable video/search-result URLs when those resource URLs and types are unchanged. New or modified video resources require a direct playable URL; use the **Link** resource type for a YouTube search page instead of expecting inline video playback.
 
 Quest playback uses the resource URL saved in the editor; resource titles never substitute a different video. New quests without authored resources start with a replaceable Google Drive course video. Migration `20261203000000_replace_legacy_video_search_resources` replaces existing non-playable YouTube search-result resources (including module fallbacks) with that same video, while preserving all manually configured playable links and quest content. Apply migrations with `npm run prisma:deploy --prefix server` before starting an updated backend.
+
+Migration `20261203100000_update_placeholder_video` replaces the previous default Drive video with `https://drive.google.com/file/d/10z3oG3SImwqMedaqB2M9VzppYF9CHPxB/view?usp=drive_link` only where both the old placeholder URL and its placeholder label still match. Authored resource links are preserved.
+
+Learner AI Help/Tutor panels do not show model names or answer-depth controls; the server's balanced answer depth and administrator-selected model/output budget remain unchanged. The panel shows elapsed wait time and the response time for each answer. The API records per-query timings (including errors, model load, prompt evaluation, generation, and token count when Ollama reports them) in `data/ai-query-timings.jsonl` and the API log, without saving question/answer text. Chat keeps models resident for 30 minutes and reuses validated model capabilities for up to 60 seconds; saving provider configuration always revalidates. These reduce cold-start/metadata overhead, but CPU/GPU speed, available memory, model size, and concurrent requests still determine inference latency. No guaranteed response-time reduction is assumed.
 
 DB-backed course progress is shared between continuous learning, individual quests, Course Home, and My Learning. Each unique quest resource and each quiz question counts as one completion unit; slides/scenarios are optional. Use **Next resource** / **Complete resource** (or finish a native video) to complete a resource. Quiz questions count only when answered correctly, and 100% requires every resource and quiz question. Revisits do not award extra progress or XP. Existing continuous-session resource checkmarks are imported; bookmarks are account-scoped, and progress synchronizes to the signed-in account on the API. Sync failures show a retry notice and retain local progress.
 
@@ -109,6 +121,10 @@ Database-backed courses use two normalized category values:
 | `product` | Product-specific enablement focused on features, capabilities, workflows, and business usage | HCL product training, product walkthroughs, product specialist tracks |
 
 Process documents are managed in their own Administration library and are not course-category entries. Legacy courses marked `process` are normalized to `technology`; new course writes accept only `product` or `technology`. If no category is provided, the runtime defaults to `technology`.
+
+Process document access is scoped by team independently of global Hub roles. Migration `20261204110000_seed_process_teams_and_scope_documents` creates `DevOps Deploy (UrbanCode)`, `DevOps Test (Testing)`, and `DevOps CCM`, and assigns all existing process documents to DevOps Deploy. New documents must be assigned to exactly one team before saving; global process documents are not supported. Restricted documents remain admin-only. Deleting a team removes its memberships and leaves its documents unassigned/admin-only.
+
+Administrators can add learners to multiple teams manually in Administration → Process. Okta group mapping is optional: when configured with an exact group value from the `groups` claim, memberships sync at sign-in, and Okta-sourced membership changes take effect at the next sign-in. Manual memberships are preserved during Okta sync. Global roles (`ADMIN`, `MANAGER`, `MODERATOR`, `USER`) govern platform capabilities and are not derived from team names. Team filters are enforced by the process-document API and AI Help retrieval; hiding a card in the browser is not the security boundary. Google Drive applies its own ACL when a learner opens a document link. The optional folder ID is metadata only; automatic Drive import/sync is not implemented.
 
 ## Course entry actions
 
@@ -440,9 +456,11 @@ What happens during that sync:
 3. The newest matching `scripts/hcl-hub-manual-admin-v*.dump` is preferred as the
    restore source for upgrade/preview work when one exists, so the VM can keep
    using the latest manually captured admin dump.
-4. The entire `hcl-learning-hub/` tree is normalized to `777`, and deployment
-   shell scripts are re-marked executable so `deploy/upgrade.sh` and
-   `deploy/sync.sh` survive Windows-driven uploads that reset execute bits.
+4. Existing file and directory modes are captured and restored after the upgrade,
+   including after a failed sync. Shell scripts gain owner execute permission
+   without resetting their other permission bits. Credentials, environment files,
+   and private `.key` files remain restricted to `600`; new application files
+   retain the permissions assigned by Git/npm and the deployment user's umask.
 5. The current app is stopped.
 6. The latest Git code is pulled.
 7. Dependencies and Prisma client are refreshed.
@@ -457,8 +475,17 @@ first recovery invocation as:
 bash deploy/upgrade.sh
 ```
 
-After that run, the scripts re-apply executable permissions and recursive `777`
-to the full install tree.
+This recovers script execution without applying recursive `777`. Permissions
+already lost in an earlier copy cannot be recovered from a later snapshot.
+
+When an upgrade restores a database dump, the current `ai.provider` setting is
+captured before the restore and reapplied afterward, preserving saved endpoints,
+models, active integrations, and API keys. A failure to capture or reapply it
+stops the upgrade and reports the error; recovery SQL is kept in a restricted
+temporary file if reapplication fails. New Ollama integrations default to
+`http://hclswl2learninghub:11434`. Save that hostname once under **Administration
+→ AI Provider** if the existing configuration still uses localhost; upgrades
+preserve saved custom endpoints rather than replacing them with defaults.
 
 If you want a rollback later:
 
@@ -859,7 +886,7 @@ Endpoint connectivity is from the **backend**, not the browser. With Docker Desk
 
 Larger, more capable models can improve explanations but need more RAM/VRAM and may be much slower when weights spill onto the CPU. Context size also increases memory use. Compare representative Hub questions, technical examples, follow-ups, and unknown-policy questions before changing the active model; neither parameter count nor a larger token budget guarantees accuracy. Prompt and retrieval improvements do not give a small local model frontier-model capability.
 
-Retrieval-augmented generation (RAG) uses MiniSearch full-text retrieval over course descriptions, module topics, assessment scenarios, learning topics, and explanations in PostgreSQL. Course chat retrieves only the selected course and its help details. AI Help searches Hub courses, platform help, and process-document text that is not restricted, archived, or tagged `Needs Review`. The catalog distinguishes coming-soon previews from live courses. Long documents are split into overlapping excerpts, and follow-up retrieval uses recent user questions, not assistant claims. Content edits are available on the next question without an indexing job. Linked videos, PDFs, and external websites are **not** downloaded or indexed by tutor chat; add their instructional text as course topics or reviewed process knowledge to make it retrievable.
+Retrieval-augmented generation (RAG) uses MiniSearch full-text retrieval over course descriptions, module topics, assessment scenarios, learning topics, and explanations in PostgreSQL. Course chat retrieves only the selected course and its help details. AI Help searches Hub courses, platform help, and only the signed-in user's global/team-visible process-document text that is not restricted, archived, or tagged `Needs Review`. Team filters are applied to database retrieval before excerpts enter the AI corpus. The catalog distinguishes coming-soon previews from live courses. Long documents are split into overlapping excerpts, and follow-up retrieval uses recent user questions, not assistant claims. Content edits are available on the next question without an indexing job. Linked videos, PDFs, and external websites are **not** downloaded or indexed by tutor chat; add their instructional text as course topics or reviewed process knowledge to make it retrievable.
 
 Hub-specific policies, response times, people, course structure, and product procedures must be supported by supplied excerpts. Missing facts should be referred to the moderator rather than guessed. When no relevant excerpt exists, the model may still explain related general technical concepts, labelled **General technical guidance (not verified against Hub material)**. Tutor/help chat does not browse the web or call cloud inference. This restriction does not change the separate course builder's external-resource discovery.
 

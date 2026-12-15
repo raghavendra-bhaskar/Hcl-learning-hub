@@ -38,7 +38,7 @@ MANUAL_ADMIN_DUMP_GLOB='hcl-hub-manual-admin-v*.dump'
 
 ensure_execute_permissions() {
   while IFS= read -r -d '' script; do
-    chmod 755 "$script" 2>/dev/null || true
+    [ -x "$script" ] || chmod u+x "$script" || fail "Cannot make deployment script executable: $script"
   done < <(
     find "$INSTALL_DIR" \
       \( -path "$INSTALL_DIR/.git" -o -path "$INSTALL_DIR/.git/*" \
@@ -51,8 +51,36 @@ ensure_execute_permissions() {
 }
 
 normalize_permissions() {
-  chmod -R u+rwX,go+rX "$INSTALL_DIR" 2>/dev/null || true
-  ensure_execute_permissions
+  [ -n "${PERMISSIONS_SNAPSHOT:-}" ] || return 0
+  node "$SCRIPT_DIR/preserve-permissions.mjs" restore "$INSTALL_DIR" "$PERMISSIONS_SNAPSHOT"
+}
+
+sync_psql() {
+  if [ "${DEPLOY_MODE:-}" = "kubernetes" ]; then
+    "$KUBECTL" exec -i -n "$K8S_NS" "$PG_POD" -- env PGPASSWORD="$K8S_DB_PWD" \
+      psql -U "$DB_USER" -d "$DB_NAME" -X -q -v ON_ERROR_STOP=1 "$@"
+  elif [ "$DB_RUNTIME_KIND" = "container" ]; then
+    "$DB_RUNTIME_ENGINE" exec -i -e PGPASSWORD="$DB_PASSWORD" "$DB_RUNTIME_CONTAINER" \
+      psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -X -q -v ON_ERROR_STOP=1 "$@"
+  else
+    PGPASSWORD="$DB_PASSWORD" "$PSQL_CMD" -h "$DB_HOST" -p "$DB_PORT" \
+      -U "$DB_USER" -d "$DB_NAME" -X -q -v ON_ERROR_STOP=1 "$@"
+  fi
+}
+
+capture_ai_config() {
+  AI_CONFIG_SNAPSHOT="$(mktemp)"
+  chmod 600 "$AI_CONFIG_SNAPSHOT"
+  sync_psql -At -c "SELECT format('INSERT INTO \"Setting\" (id, key, value) VALUES (%L, %L, %L) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;', id, key, value) FROM \"Setting\" WHERE key = 'ai.provider';" \
+    > "$AI_CONFIG_SNAPSHOT" || fail "Cannot preserve AI provider configuration; database restore aborted"
+}
+
+restore_ai_config() {
+  [ -n "${AI_CONFIG_SNAPSHOT:-}" ] || return 0
+  sync_psql < "$AI_CONFIG_SNAPSHOT" || fail "Cannot restore AI provider configuration; recovery SQL retained at $AI_CONFIG_SNAPSHOT"
+  rm -f "$AI_CONFIG_SNAPSHOT"
+  AI_CONFIG_SNAPSHOT=""
+  ok "Saved AI provider configuration preserved"
 }
 
 cleanup_release_pull_state() {
@@ -98,10 +126,22 @@ finalize_sync_exit() {
   local exit_code="$1"
   cleanup_release_pull_state
   [ -n "${ASKPASS:-}" ] && rm -f "$ASKPASS"
+  if [ -n "${AI_CONFIG_SNAPSHOT:-}" ]; then
+    warn "AI provider recovery SQL retained at $AI_CONFIG_SNAPSHOT"
+  fi
+  if [ -n "${PERMISSIONS_SNAPSHOT:-}" ]; then
+    if normalize_permissions; then
+      rm -f "$PERMISSIONS_SNAPSHOT"
+    else
+      warn "Could not restore install permissions; snapshot retained at $PERMISSIONS_SNAPSHOT"
+      exit_code=1
+    fi
+  fi
   if [ "$exit_code" -ne 0 ] && [ "${NO_RESTART:-false}" != true ] && [ "${APP_STOPPED:-false}" = true ] && [ "${SYNC_COMPLETED:-false}" != true ]; then
     warn "Sync failed after stopping the Hub — attempting automatic restart"
     bash "$SCRIPT_DIR/start.sh" || warn "Automatic restart failed — start manually: bash deploy/start.sh"
   fi
+  exit "$exit_code"
 }
 
 select_latest_manual_dump() {
@@ -421,6 +461,8 @@ RELEASE_STATE_RECORDED=false
 APP_STOPPED=false
 SYNC_COMPLETED=false
 ASKPASS=""
+PERMISSIONS_SNAPSHOT=""
+AI_CONFIG_SNAPSHOT=""
 trap 'finalize_sync_exit "$?"' EXIT
 
 while [[ $# -gt 0 ]]; do
@@ -456,6 +498,10 @@ DB_CONTAINER_ENGINE="${DB_CONTAINER_ENGINE:-}"
 if [ -n "${PG_BIN:-}" ]; then export PATH="$PG_BIN:$PATH"; fi
 # shellcheck disable=SC1091
 if [ -f "$SCRIPT_DIR/db-runtime.sh" ]; then . "$SCRIPT_DIR/db-runtime.sh"; fi
+if [ "$BACKUP_ONLY" = false ]; then
+  PERMISSIONS_SNAPSHOT="$(mktemp)"
+  node "$SCRIPT_DIR/preserve-permissions.mjs" capture "$INSTALL_DIR" "$PERMISSIONS_SNAPSHOT"
+fi
 
 # ── Container sync (early exit) ───────────────────────────────────────────────
 if [ "${DEPLOY_MODE:-}" = "containers" ]; then
@@ -645,6 +691,7 @@ ASK
     [ -n "$PG_POD" ] || fail "No postgres pod found — cannot restore $K8S_RESTORE_FILE"
     K8S_DB_PWD="$(grep -E '^DB_PASSWORD=' "$CREDS" 2>/dev/null | head -1 | cut -d= -f2- || true)"
     [ -n "$K8S_DB_PWD" ] || fail "DB_PASSWORD not found in $CREDS"
+    capture_ai_config
     K8S_RESTORE_LOG="$INSTALL_DIR/restore-$(date +%Y%m%d-%H%M%S).log"
     K8S_RESTORE_POD="pg-restore-helper-$(date +%s)"
     K8S_MAGIC="$(head -c 5 "$K8S_RESTORE_FILE" | tr -d '\0' || true)"
@@ -669,6 +716,7 @@ ASK
     fi
     $KUBECTL delete pod -n "$K8S_NS" "$K8S_RESTORE_POD" --ignore-not-found=true >/dev/null 2>&1 || true
     set -e
+    restore_ai_config
     [ $K8S_RC -eq 0 ] && ok "Restore complete: $K8S_RESTORE_FILE" || fail "Restore failed — see $K8S_RESTORE_LOG"
   else
     info "No --restore given — keeping the current data"
@@ -876,12 +924,15 @@ if [ "$CODE_ONLY" = true ]; then
 elif [ -n "$RESTORE_FILE" ]; then
   RESTORE_FILE="$(resolve_restore_file "$RESTORE_FILE")" || fail "Restore file not found: $RESTORE_FILE"
   info "Restoring $RESTORE_FILE (this overwrites current data)..."
+  capture_ai_config
   MAGIC="$(head -c 5 "$RESTORE_FILE" | tr -d '\0' || true)"
   RESTORE_LOG="$INSTALL_DIR/restore-${TIMESTAMP}.log"
-  set +e
-  _db_restore "$RESTORE_FILE" "$RESTORE_LOG" "$MAGIC"
-  RC=$?
-  set -e
+  if _db_restore "$RESTORE_FILE" "$RESTORE_LOG" "$MAGIC"; then
+    RC=0
+  else
+    RC=$?
+  fi
+  restore_ai_config
   [ $RC -eq 0 ] && ok "Restore complete" || warn "Restore exited $RC — see $RESTORE_LOG"
 else
   info "No --restore given — keeping the current data"

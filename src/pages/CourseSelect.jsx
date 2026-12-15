@@ -8,6 +8,7 @@ import { QUESTS } from '../data/index.js';
 import AvatarDisplay from '../components/AvatarDisplay.jsx';
 import HCLSoftwareWordmark from '../components/HCLSoftwareWordmark.jsx';
 import { getCourseProgress, getQuestQuizProgress } from '../lib/courseProgress.js';
+import ProcessDocumentIcon from '../components/ProcessDocumentIcon.jsx';
 
 // This page is the Course Hub for the entire learning platform.
 // It combines hard-coded flagship courses (AI Quest and DevOps Loop) with
@@ -997,12 +998,8 @@ export default function CourseSelect() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className={`font-orbitron text-lg font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Process</p>
-                    <p className="text-xs text-slate-500">Team processes, policies, and reference documents</p>
+                    <p className="text-xs text-slate-500">Your team’s processes, policies, and shared reference documents</p>
                   </div>
-                  <a href="https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA" target="_blank" rel="noopener noreferrer"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-orange-400 hover:text-orange-300 transition-colors flex-shrink-0">
-                    <span>Open folder</span> <ExternalLink size={12} />
-                  </a>
                 </div>
                 <div className="relative max-w-2xl mb-5">
                   <Search size={15} className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${isLight ? 'text-slate-400' : 'text-slate-500'}`} />
@@ -1021,12 +1018,15 @@ export default function CourseSelect() {
                           <a key={doc.id} href={doc.url} target="_blank" rel="noopener noreferrer"
                             className={`flex items-start gap-4 rounded-2xl p-5 border transition-all hover:opacity-90 active:scale-[0.99] no-underline ${isLight ? 'bg-white/85' : 'bg-white/[0.02]'}`}
                             style={{ borderColor: isLight ? 'rgba(249,115,22,0.28)' : 'rgba(249,115,22,0.22)' }}>
-                            <span className="text-2xl leading-none mt-0.5 flex-shrink-0">{doc.icon || '📋'}</span>
+                            <div className={`mt-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl ${isLight ? 'bg-orange-50 text-orange-700' : 'bg-orange-500/10 text-orange-300'}`}>
+                              <ProcessDocumentIcon icon={doc.icon} title={doc.title} tags={doc.tags} size={20} />
+                            </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <p className={`text-sm font-bold leading-snug ${isLight ? 'text-slate-900' : 'text-white'}`}>{doc.title}</p>
                                 {doc.isArchived && <span className="rounded border border-amber-400/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-300">Archived</span>}
                                 {doc.isRestricted && isAdmin && <span className="rounded border border-red-400/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-red-700 dark:text-red-300">Admin only</span>}
+                                {doc.team?.name && <span className="rounded border border-cyan-400/50 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">{doc.team.name}</span>}
                                 {(doc.tags || '').split(',').some(tag => tag.trim().toLowerCase() === 'needs review') && <span className="rounded border border-sky-400/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-700 dark:text-sky-300">Needs review</span>}
                               </div>
                               {doc.description && <p className={`text-[11px] mt-1.5 leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>{doc.description}</p>}

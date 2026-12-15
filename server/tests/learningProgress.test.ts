@@ -14,7 +14,7 @@ test('learning progress persists without quiz XP and merges concurrent devices w
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    req.user = { id: user.id, email: user.email, name: user.name, role: 'USER', managerId: null, source: 'local-user' };
+    req.user = { id: user.id, email: user.email, name: user.name, role: 'USER', managerId: null, teamIds: [], source: 'local-user' };
     next();
   });
   app.use('/me', meRouter);

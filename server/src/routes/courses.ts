@@ -5,11 +5,14 @@ import { prisma } from '../lib/prisma.js';
 import { createDatabaseBackup } from '../lib/dbBackup.js';
 import { requireRole } from '../middleware/requireRole.js';
 import { withDefaultQuestVideo } from '../lib/questResourceDefaults.js';
+import { labSchema } from '../lib/courseLab.js';
+import { processDocumentAccessWhere } from '../lib/teamAccess.js';
 
 export const coursesRouter = Router();
 
 const moderatorSettingKey = (slug: string) => `course.moderators.${slug}`;
 const categorySettingKey = (courseId: string) => `course.category.${courseId}`;
+const labSettingKey = (courseId: string) => `course.lab.${courseId}`;
 
 function normalizeCourseCategory(category?: string | null) {
   // Process documents have their own model and library; map legacy course values to Technology.
@@ -178,8 +181,10 @@ async function ensureCourseEditor(req: any, res: any, slug: string | null) {
 async function decorateCourse(course: any, user: Express.Request['user']) {
   const moderatorIds = await getModeratorIdsBySlug(course.slug);
   const categoryMap = await getCategoryOverrideMap([course.id]);
+  const labSetting = await prisma.setting.findUnique({ where: { key: labSettingKey(course.id) } });
   return {
     ...course,
+    lab: labSetting ? labSchema.parse(JSON.parse(labSetting.value)) : null,
     category: categoryMap[course.id] || normalizeCourseCategory(course.category),
     moderatorIds,
     canEdit: canEditCourse(user, moderatorIds),
@@ -283,14 +288,36 @@ coursesRouter.get('/', async (req, res) => {
   }));
 });
 
+// Keep this literal route ahead of /:slug so it cannot be consumed as a course slug.
+coursesRouter.get('/process-docs', async (req, res) => {
+  const docs = await (prisma as any).processDocument.findMany({
+    where: {
+      ...(req.user?.role === 'ADMIN' ? {} : { isRestricted: false }),
+      ...processDocumentAccessWhere(req.user?.role || 'USER', req.user?.teamIds || []),
+    },
+    orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+    select: {
+      id: true, title: true, description: true, url: true, icon: true, tags: true, knowledgeText: true,
+      order: true, isArchived: true, isRestricted: true, visibility: true, teamId: true,
+      team: { select: { name: true } },
+    },
+  });
+  res.json(docs);
+});
+
 // ── Get single course by slug ─────────────────────────────────────────────────
 coursesRouter.get('/:slug', async (req, res) => {
-  const course = await (prisma as any).course.findUnique({
-    where: { slug: req.params.slug },
-    select: courseDetailSelect,
-  });
-  if (!course) return res.status(404).json({ error: 'Course not found' });
-  res.json(await decorateCourse(course, req.user));
+  try {
+    const course = await prisma.course.findUnique({
+      where: { slug: req.params.slug },
+      select: courseDetailSelect,
+    });
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    res.json(await decorateCourse(course, req.user));
+  } catch (error) {
+    console.error('[courses] course detail load failed:', error);
+    res.status(500).json({ error: 'Could not load the course configuration. Please retry or contact an administrator.' });
+  }
 });
 
 const moderatorSchema = z.object({ moderatorIds: z.array(z.string()).default([]) });
@@ -422,6 +449,29 @@ coursesRouter.put('/:id', async (req, res) => {
     }
     console.error('[courses] update failed:', error);
     return res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to update course' });
+  }
+});
+
+coursesRouter.put('/:id/lab', async (req, res) => {
+  try {
+    if (!(await ensureCourseEditor(req, res, await getCourseSlugById(req.params.id)))) return;
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ error: 'Lab configuration must be an object.' });
+    }
+    const existing = await prisma.setting.findUnique({ where: { key: labSettingKey(req.params.id) } });
+    const previous = existing ? labSchema.parse(JSON.parse(existing.value)) : {};
+    const parsed = labSchema.safeParse({ ...previous, ...req.body });
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+    const value = JSON.stringify(parsed.data);
+    await prisma.setting.upsert({
+      where: { key: labSettingKey(req.params.id) },
+      create: { key: labSettingKey(req.params.id), value },
+      update: { value },
+    });
+    res.json(parsed.data);
+  } catch (error) {
+    console.error('[courses] lab update failed:', error);
+    res.status(500).json({ error: 'Could not save the course Lab. Please retry.' });
   }
 });
 
@@ -679,14 +729,4 @@ coursesRouter.delete('/quests/:id', async (req, res) => {
   if (!(await ensureCourseEditor(req, res, await getCourseSlugByQuestId(req.params.id)))) return;
   await (prisma as any).courseQuest.delete({ where: { id: req.params.id } });
   res.json({ ok: true });
-});
-
-// ── Process Documents (public — any authenticated user) ───────────────────────
-coursesRouter.get('/process-docs', async (_req, res) => {
-  const docs = await (prisma as any).processDocument.findMany({
-    where: { isRestricted: _req.user?.role === 'ADMIN' ? undefined : false },
-    orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-    select: { id: true, title: true, description: true, url: true, icon: true, tags: true, knowledgeText: true, order: true, isArchived: true, isRestricted: true },
-  });
-  res.json(docs);
 });

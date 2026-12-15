@@ -4,6 +4,8 @@ import { prisma } from '../lib/prisma.js';
 import { discoverModels, getThinkingOption, inspectLocalChatModel, normalizeEndpoint, ollamaRequest } from '../lib/ollama.js';
 import { buildTutorContext, chunkSource, courseSources, retrievalQuestion, retrieveSources, tutorAnswer } from '../lib/aiKnowledge.js';
 import { AI_CONFIG_KEY, aiConfigSchema, getActiveAiIntegration, getTutorResponseOptions, isOllamaIntegration, normalizeAiConfig } from '../lib/aiProviderConfig.js';
+import { recordAiQueryTiming, type AiQueryTiming } from '../lib/aiTimings.js';
+import { processDocumentAccessWhere } from '../lib/teamAccess.js';
 
 export const aiRouter = Router();
 const endpointSchema = z.string().trim().min(1).max(500).transform((value, context) => {
@@ -26,13 +28,13 @@ function validateConfig(config: unknown) {
   return aiConfigSchema.parse(normalized);
 }
 
-async function getEnabledRuntime(config: Awaited<ReturnType<typeof readConfig>>) {
+async function getEnabledRuntime(config: Awaited<ReturnType<typeof readConfig>>, reuseModelInfo = false) {
   const active = getActiveAiIntegration(config);
   if (!active?.enabled) return null;
   if (!isOllamaIntegration(active)) {
     throw new Error('The active AI Provider is saved for administration, but runtime chat currently supports only Ollama. Set an Ollama integration as active to enable AI Tutor.');
   }
-  return { ...active, localModel: await inspectLocalChatModel(active.endpoint, active.model) };
+  return { ...active, localModel: await inspectLocalChatModel(active.endpoint, active.model, reuseModelInfo) };
 }
 
 function ensureAiAdmin(req: any, res: any) {
@@ -907,6 +909,14 @@ aiRouter.post('/chat', handle(async (req, res) => {
   if (!req.user) { res.status(401).json({ error: 'Sign in to use AI.' }); return; }
 
   const input = chatSchema.parse(req.body);
+  const started = performance.now();
+  const timing: AiQueryTiming = {
+    timestamp: new Date().toISOString(), mode: input.mode, courseSlug: input.courseSlug,
+    status: 0, responseMs: 0,
+  };
+  res.once('finish', () => {
+    void recordAiQueryTiming({ ...timing, status: res.statusCode, responseMs: Math.round(performance.now() - started) });
+  });
   const userId = req.user.id;
   const now = Date.now();
   for (const [key, time] of lastRequests) if (now - time > 3000) lastRequests.delete(key);
@@ -917,8 +927,9 @@ aiRouter.post('/chat', handle(async (req, res) => {
   lastRequests.set(userId, now);
   try {
     const config = await readConfig();
-    const runtime = await getEnabledRuntime(config);
+    const runtime = await getEnabledRuntime(config, true);
     if (!runtime) { res.status(503).json({ error: 'AI is disabled. Ask an administrator to configure the AI Provider.' }); return; }
+    timing.model = runtime.model;
     const courses = await prisma.course.findMany({
       where: { ...(input.mode === 'course' ? { slug: input.courseSlug } : {}) },
       select: {
@@ -978,18 +989,16 @@ aiRouter.post('/chat', handle(async (req, res) => {
       // Process / policy documents knowledge — loaded dynamically from the ProcessDocument
       // table so admins can manage the AI knowledge base without code changes.
       const processDocuments = await prisma.processDocument.findMany({
-        where: { isRestricted: false, isArchived: false },
+        where: {
+          isRestricted: false,
+          isArchived: false,
+          ...processDocumentAccessWhere(req.user.role, req.user.teamIds),
+        },
         orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-        select: { id: true, title: true, description: true, url: true, tags: true, knowledgeText: true },
+        select: { id: true, title: true, description: true, url: true, tags: true, knowledgeText: true, visibility: true, teamId: true },
       });
       const reviewedProcessDocuments = processDocuments.filter(doc =>
         !(doc.tags || '').split(',').some(tag => tag.trim().toLowerCase() === 'needs review'));
-      corpus.push({
-        id: 'proc-documents-folder',
-        title: 'HCL Process Documents',
-        url: 'https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA',
-        text: `HCL team process documents are stored in a shared Google Drive folder: https://drive.google.com/drive/folders/0APzJPw6PlX9RUk9PVA. There are ${reviewedProcessDocuments.length} reviewed process document${reviewedProcessDocuments.length !== 1 ? 's' : ''} in the knowledge base: ${reviewedProcessDocuments.map((d: any) => d.title).join(', ')}.`,
-      });
       for (const doc of reviewedProcessDocuments) {
         const textParts: string[] = [`Process document: ${doc.title}.`];
         if (doc.description) textParts.push(doc.description);
@@ -1003,7 +1012,7 @@ aiRouter.post('/chat', handle(async (req, res) => {
       const greeting = input.mode === 'course' && courses[0]
         ? `Hi. I can help with ${courses[0].title}. Ask about a module, quest, topic, or concept from this course.`
         : 'Hi. I can help with the Learning Hub. Ask about a course, learning path, assessment, or support space.';
-      res.json({ answer: greeting, sources: [], model: runtime.model });
+      res.json({ answer: greeting, sources: [], responseMs: Math.round(performance.now() - started) });
       return;
     }
     const sources = retrieveSources(corpus, retrievalQuestion(input.message, input.history));
@@ -1016,14 +1025,20 @@ aiRouter.post('/chat', handle(async (req, res) => {
     if (options.num_predict < runtime.maxOutputTokens) warnings.push(`Output limited to ${options.num_predict} tokens to leave room for context.`);
     if (runtime.reasoning !== 'automatic' && think === undefined) warnings.push('This model does not expose the selected thinking control; its default behavior is used.');
     const result = await ollamaRequest(runtime.endpoint, '/api/chat', {
-      model: runtime.model, stream: false,
+      model: runtime.model, stream: false, keep_alive: '30m',
       messages: context.messages,
       ...(think === undefined ? {} : { think }),
       options,
     });
+    const durationMs = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value / 1_000_000) : undefined;
+    timing.loadMs = durationMs(result.load_duration);
+    timing.promptMs = durationMs(result.prompt_eval_duration);
+    timing.generationMs = durationMs(result.eval_duration);
+    timing.outputTokens = typeof result.eval_count === 'number' ? result.eval_count : undefined;
     if (typeof result.message?.content !== 'string' || !result.message.content.trim()) throw new Error('Ollama returned no answer. Select a chat-capable model.');
     res.json({
-      ...tutorAnswer(result.message.content, context.sources), model: runtime.model,
+      ...tutorAnswer(result.message.content, context.sources),
+      responseMs: Math.round(performance.now() - started),
       truncated: result.done_reason === 'length', warnings,
     });
   } finally { activeUsers.delete(userId); }
