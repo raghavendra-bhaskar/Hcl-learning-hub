@@ -357,6 +357,7 @@ bash deploy/stop.sh         # stops UI + API (data intact)
 bash deploy/sync.sh         # backup DB -> git pull -> deps -> migrate -> restart
 bash deploy/sync.sh --version 1.0.1   # same sync, but tag this rollout with a product version
 bash deploy/sync.sh --code-only  # git pull -> deps -> Prisma client -> restart; no DB work
+bash deploy/sync.sh --offline    # use files copied into the working tree; skip Git
 bash deploy/rollback.sh     # roll back to the previous recorded version + backup
 bash deploy/uninstall.sh    # stop and remove the source deployment from this VM
 ```
@@ -365,7 +366,7 @@ bash deploy/uninstall.sh    # stop and remove the source deployment from this VM
 |---|---|
 | `start.sh` | `--foreground` to run attached to the terminal |
 | `stop.sh` | `--with-db` to stop PostgreSQL too |
-| `sync.sh` | `--version <label>`, `--code-only`, `--restore <dump>`, `--no-restart`, `--backup-only` |
+| `sync.sh` | `--version <label>`, `--code-only`, `--offline`, `--restore <dump>`, `--no-restart`, `--backup-only` |
 | `rollback.sh` | `--to-version <label>`, `--restore <dump>`, `--no-restore`, `--no-restart`, `--yes` |
 | `uninstall.sh` | `--no-backup`, `--purge-db`, `--purge-backups`, `--yes` |
 
@@ -390,6 +391,14 @@ database is managed separately, run `bash deploy/sync.sh --code-only`. It pulls
 GitHub changes, refreshes dependencies, regenerates the Prisma client, and
 restarts the application. It deliberately does not back up, migrate, or restore
 the database.
+
+For a **manual/offline rollout**, first copy the complete release files into the
+existing install directory without replacing `.git`, credentials, runtime data,
+or backups. Then run `bash deploy/sync.sh --offline` as the deployment user
+(not with `sudo`). This skips Git fetch and auto-stash, but still takes the
+normal database safety backup, builds and imports the images, applies startup
+migrations, and restarts the workloads. It does not restore a dump unless
+`--restore` is explicitly supplied; restoring a dump replaces database contents.
 
 Logs and state live in the install directory:
 

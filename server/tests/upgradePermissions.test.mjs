@@ -79,6 +79,26 @@ const configFunctions = syncScript.slice(syncScript.indexOf('sync_psql()'), sync
 const pullFunctionStart = syncScript.indexOf('pull_latest_code() {');
 const pullFunctionEnd = syncScript.indexOf('\n}\n', pullFunctionStart) + 3;
 const pullFunction = syncScript.slice(pullFunctionStart, pullFunctionEnd);
+const syncPreparationStart = syncScript.indexOf('prepare_sync_code() {');
+const syncPullEnd = syncScript.indexOf('\n}\n', syncScript.indexOf('pull_sync_code() {')) + 3;
+const syncCodeFunctions = syncScript.slice(syncPreparationStart, syncPullEnd);
+
+test('offline sync keeps manually copied files and skips Git operations', { skip: !hasBash }, () => {
+  const result = spawnSync(bash, ['-c', `
+set -euo pipefail
+info() { echo "$*"; }
+git() { echo "unexpected git call" >&2; return 1; }
+pull_latest_code() { echo "unexpected fetch" >&2; return 1; }
+OFFLINE_MODE=true
+GIT_BRANCH=main
+${syncCodeFunctions}
+prepare_sync_code "test auto-stash"
+pull_sync_code
+`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Offline mode: using current working-tree files/);
+  assert.doesNotMatch(result.stderr, /unexpected (git call|fetch)/);
+});
 
 test('upgrade fast-forwards to the fetched branch and receives newly committed files', { skip: !hasBash }, context => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-upgrade-pull-'));

@@ -15,6 +15,7 @@
 # Usage:
 #   bash deploy/sync.sh
 #   bash deploy/sync.sh --code-only       # pull code, refresh deps, regenerate Prisma, restart
+#   bash deploy/sync.sh --offline         # use manually copied working-tree files; skip Git
 #   bash deploy/sync.sh --restore backups/hcl-hub-20260928-120000.dump
 #   bash deploy/sync.sh --version 1.0.1   # tag this sync with a product version label
 #   bash deploy/sync.sh --no-restart      # leave the Hub stopped
@@ -61,6 +62,22 @@ pull_latest_code() {
   git checkout "$branch" || fail "Could not switch to branch $branch; upgrade stopped before rebuilding"
   git merge --ff-only FETCH_HEAD || fail "Could not fast-forward branch $branch; upgrade stopped before rebuilding"
   ok "Code updated from origin/$branch"
+}
+
+prepare_sync_code() {
+  local stash_message="$1"
+  if [ "$OFFLINE_MODE" = true ]; then
+    info "Offline mode: using current working-tree files; Git update and stash skipped"
+    return 0
+  fi
+  if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    git stash push -m "$stash_message $(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+  fi
+}
+
+pull_sync_code() {
+  [ "$OFFLINE_MODE" = true ] && return 0
+  pull_latest_code "$GIT_BRANCH"
 }
 
 sync_psql() {
@@ -461,6 +478,7 @@ RESTORE_FILE=""
 NO_RESTART=false
 BACKUP_ONLY=false
 CODE_ONLY=false
+OFFLINE_MODE=false
 NO_BACKUP=false
 VERSION_LABEL=""
 PATCH_RELEASE_NOTES="${PATCH_RELEASE_NOTES:-}"
@@ -480,6 +498,7 @@ while [[ $# -gt 0 ]]; do
     --no-restart)  NO_RESTART=true; shift ;;
     --backup-only) BACKUP_ONLY=true; shift ;;
     --code-only)   CODE_ONLY=true; shift ;;
+    --offline)     OFFLINE_MODE=true; shift ;;
     --no-backup)   NO_BACKUP=true; shift ;;
     -h|--help)     sed -n '2,21p' "$0"; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
@@ -495,6 +514,9 @@ fi
 
 # shellcheck disable=SC1091
 if [ -f "$SCRIPT_DIR/hub.env" ]; then . "$SCRIPT_DIR/hub.env"; fi
+if [ "${DEPLOY_MODE:-}" = "kubernetes" ] && [ "$(id -u)" -eq 0 ]; then
+  fail "Run as the deployment user without sudo; sync.sh uses sudo only for k3s image imports and needs the user's Kubernetes credentials"
+fi
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-5432}"
 DB_NAME="${DB_NAME:-hcl_learning_hub}"
@@ -561,10 +583,8 @@ ASK
     export HCL_HUB_GIT_TOKEN
     export GIT_TERMINAL_PROMPT=0
   fi
-  if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-    git stash push -m "sync.sh containers auto-stash $(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  fi
-  pull_latest_code "$GIT_BRANCH"
+  prepare_sync_code "sync.sh containers auto-stash"
+  pull_sync_code
   [ -n "$CT_ASKPASS" ] && rm -f "$CT_ASKPASS" || true
 
   banner "Container Sync — step 3/4: Rebuild images"
@@ -659,10 +679,8 @@ ASK
     export HCL_HUB_GIT_TOKEN
     export GIT_TERMINAL_PROMPT=0
   fi
-  if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-    git stash push -m "sync.sh k8s auto-stash $(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-  fi
-  pull_latest_code "$GIT_BRANCH"
+  prepare_sync_code "sync.sh k8s auto-stash"
+  pull_sync_code
   [ -n "$K8S_ASKPASS" ] && rm -f "$K8S_ASKPASS" || true
 
   # ── Optional restore ─────────────────────────────────────────────────────────
@@ -842,17 +860,11 @@ ASK
   export GIT_TERMINAL_PROMPT=0
 fi
 
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  warn "Local modifications detected — stashing them"
-  git stash push -m "sync.sh auto-stash ${TIMESTAMP}" || warn "git stash failed"
-  info "Restore later with: git stash pop"
-fi
-
-prepare_release_files_for_pull
-
 BEFORE="$(git rev-parse --short HEAD)"
 BEFORE_FULL="$(git rev-parse HEAD)"
-pull_latest_code "$GIT_BRANCH"
+prepare_sync_code "sync.sh auto-stash ${TIMESTAMP}"
+prepare_release_files_for_pull
+pull_sync_code
 ensure_execute_permissions
 normalize_permissions
 AFTER="$(git rev-parse --short HEAD)"
