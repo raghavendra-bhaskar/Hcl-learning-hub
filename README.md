@@ -366,7 +366,7 @@ bash deploy/uninstall.sh    # stop and remove the source deployment from this VM
 |---|---|
 | `start.sh` | `--foreground` to run attached to the terminal |
 | `stop.sh` | `--with-db` to stop PostgreSQL too |
-| `sync.sh` | `--version <label>`, `--code-only`, `--offline`, `--restore <dump>`, `--no-restart`, `--backup-only` |
+| `sync.sh` | `--version <label>`, `--code-only`, `--offline`, `--restore <dump> --replace-database`, `--no-restart`, `--backup-only` |
 | `rollback.sh` | `--to-version <label>`, `--restore <dump>`, `--no-restore`, `--no-restart`, `--yes` |
 | `uninstall.sh` | `--no-backup`, `--purge-db`, `--purge-backups`, `--yes` |
 
@@ -390,7 +390,21 @@ For a **code-only rollout** on a VM where `pg_dump` is unavailable or the
 database is managed separately, run `bash deploy/sync.sh --code-only`. It pulls
 GitHub changes, refreshes dependencies, regenerates the Prisma client, and
 restarts the application. It deliberately does not back up, migrate, or restore
-the database.
+the database. Full database replacement requires the explicit
+`--restore <dump> --replace-database` options because it replaces users and all
+learning activity along with course content.
+
+To copy **course content only** from a development dump while keeping each
+environment's accounts, settings, and learner activity, run the course importer
+instead of a full database restore:
+
+```bash
+cd ~/software/hcl-learning-hub
+npm --prefix server run restore:course -- --dump /path/to/course.dump --slug ai-quest --apply
+```
+
+The importer makes a safety backup and restores only the selected course and
+its course-moderator setting. Use the course slug you intend to update.
 
 For a **manual/offline rollout**, first copy the complete release files into the
 existing install directory without replacing `.git`, credentials, runtime data,
@@ -398,7 +412,8 @@ or backups. Then run `bash deploy/sync.sh --offline` as the deployment user
 (not with `sudo`). This skips Git fetch and auto-stash, but still takes the
 normal database safety backup, builds and imports the images, applies startup
 migrations, and restarts the workloads. It does not restore a dump unless
-`--restore` is explicitly supplied; restoring a dump replaces database contents.
+`--restore` is explicitly supplied together with `--replace-database`; this
+full replacement discards the destination's users and learning activity.
 
 Logs and state live in the install directory:
 
@@ -433,7 +448,8 @@ deploy\upgrade.cmd
 
 `sync.cmd` mirrors the Linux sync flow: it can create a fresh backup, stop the
 running app, pull Git changes, refresh dependencies, regenerate Prisma, apply
-migrations, optionally restore a dump, and start the app again.
+migrations, optionally replace the database with `-Restore <dump>
+-ReplaceDatabase`, and start the app again.
 
 ### Administration sidebar updates
 
@@ -530,11 +546,13 @@ Typical flows:
 
 2. **Linux VM restoring a dump created elsewhere**
    - Copy the `.dump` file into `backups/` or `scripts/` on the VM.
-   - Run `bash deploy/sync.sh --restore latest` or `bash deploy/sync.sh --restore <file>`.
+   - For a full replacement only, run `bash deploy/sync.sh --restore <file> --replace-database`.
+   - To preserve this environment's users and activity, use the course-only importer above.
 
 3. **Windows host restoring a dump from a Linux VM**
    - Copy the `.dump` file into `backups\`, `scripts\`, or another local path on Windows.
-   - Run `deploy\sync.cmd -Restore latest` or `deploy\sync.cmd -Restore D:\path\file.dump`.
+   - For a full replacement only, run `deploy\sync.cmd -Restore <file> -ReplaceDatabase`.
+   - To preserve this environment's users and activity, use the course-only importer above.
 
 4. **Code-only rollout when database movement is handled separately**
    - Linux: `bash deploy/sync.sh --code-only`
@@ -542,6 +560,13 @@ Typical flows:
 
 Do not copy `node_modules` or `server/node_modules` between Windows and Linux.
 Only move source files and PostgreSQL dump files between operating systems.
+
+Re-running an installer on an existing environment also skips a full database
+restore by default. To intentionally replace that environment's data, use
+`--replace-database` with the container installer, `--reset-data` with the
+Kubernetes installer, or `-ReplaceDatabase` with the Windows installer. These
+are destructive operations; use the course-only importer when you only need to
+update course content.
 
 ### Database backup and restore
 
@@ -582,8 +607,8 @@ unset PGPASSWORD
 Restore a dump (this **overwrites** current data):
 
 ```bash
-bash deploy/sync.sh --restore backups/hcl-hub-20260928-140000.dump
-bash deploy/sync.sh --restore latest
+bash deploy/sync.sh --restore backups/hcl-hub-20260928-140000.dump --replace-database
+bash deploy/sync.sh --restore latest --replace-database
 ```
 
 `--no-owner --no-acl` on dump and `--clean --if-exists` on restore are what let a
@@ -711,8 +736,9 @@ table — it is not a static env-var check. A sign-in works only if a row exists
 with that email, `isLocalUser = true` and a bcrypt `passwordHash`.
 
 Setting `LOCAL_ADMIN_PASSWORD` alone does **not** create that row; it is only the
-password that `server/scripts/seed-admin.mjs` hashes. The installer runs the
-seeder whenever the database has no `ADMIN` user, creating:
+password that `server/scripts/seed-admin.mjs` hashes. Initial setup creates the
+account if it does not already exist. Startup and repeated seeder runs leave an
+existing account—including its password, role, and profile—unchanged:
 
 | Field | Value |
 |---|---|
@@ -720,12 +746,9 @@ seeder whenever the database has no `ADMIN` user, creating:
 | Password | `ADMIN_PASSWORD` from `.deploy-credentials` |
 | Role | `ADMIN` |
 
-Run it again at any time:
-
-```bash
-cd ~/software/hcl-learning-hub
-npm run seed:admin        # re-hashes LOCAL_ADMIN_PASSWORD from server/.env
-```
+If you intentionally need to reset the password, use the dedicated
+`server/scripts/reset-admin-password.mjs` command; do not rerun the bootstrap
+seeder for password changes.
 
 If you see **Invalid credentials** right after an install, check whether the
 restore actually loaded any users:

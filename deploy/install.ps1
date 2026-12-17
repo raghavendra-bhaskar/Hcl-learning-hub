@@ -3,6 +3,7 @@ param(
   [string]$DatabaseUrl = '',
   [string]$Dump = '',
   [switch]$SkipDbRestore,
+  [switch]$ReplaceDatabase,
   [string]$UiPort = '5173',
   [string]$ApiPort = '4000',
   [string]$AdminPassword = '',
@@ -31,9 +32,17 @@ if (-not $DatabaseUrl) {
 
 $pgTools = Get-PgTooling
 $database = Parse-DatabaseUrl $DatabaseUrl
+$credentialsPath = Join-Path $installDir '.deploy-credentials'
+$existingCredentials = Read-KeyValueFile $credentialsPath
+$existingInstallation = Test-Path -LiteralPath $credentialsPath
+if (-not $AdminPassword -and $existingCredentials['ADMIN_PASSWORD']) {
+  $AdminPassword = $existingCredentials['ADMIN_PASSWORD']
+}
 if (-not $Dump -and (Test-Path -LiteralPath (Join-Path $installDir 'scripts\backup.dump'))) {
   $Dump = Join-Path $installDir 'scripts\backup.dump'
 }
+if ($ReplaceDatabase -and -not $Dump) { Fail-Step '-ReplaceDatabase requires -Dump <file>' }
+if ($ReplaceDatabase -and $SkipDbRestore) { Fail-Step '-ReplaceDatabase cannot be combined with -SkipDbRestore' }
 if (-not $AdminPassword) { $AdminPassword = [guid]::NewGuid().ToString('N').Substring(0, 18) }
 if (-not $JwtSecret) { $JwtSecret = ([guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')) }
 
@@ -59,7 +68,7 @@ $serverEnv = @(
   'OKTA_MANAGER_ID_CLAIM=managerId',
   '',
   'ENABLE_LOCAL_ADMIN=true',
-  'LOCAL_ADMIN_USERNAME=admin',
+  'LOCAL_ADMIN_USERNAME=admin@local',
   "LOCAL_ADMIN_PASSWORD=$AdminPassword",
   "LOCAL_ADMIN_JWT_SECRET=$JwtSecret"
 )
@@ -101,7 +110,9 @@ Write-Ok 'Certificates ready'
 Show-Banner 'Step 4/5: Database'
 Invoke-Npm -Arguments @('run','prisma:generate','--prefix','server') -WorkingDirectory $installDir
 Invoke-Npm -Arguments @('run','prisma:deploy','--prefix','server') -WorkingDirectory $installDir
-if (-not $SkipDbRestore -and $Dump) {
+if ($existingInstallation -and $Dump -and -not $ReplaceDatabase) {
+  Write-WarnLine 'Existing installation detected - skipping full-database restore to preserve environment users and learning activity. Use -ReplaceDatabase only for an intentional full replacement.'
+} elseif (-not $SkipDbRestore -and $Dump) {
   if (-not (Test-Path -LiteralPath $Dump)) {
     Fail-Step "Dump file not found: $Dump"
   }

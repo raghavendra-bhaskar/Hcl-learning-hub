@@ -38,6 +38,7 @@ DUMP_FILE=""
 GITHUB_TOKEN=""
 SKIP_DB_RESTORE=false
 SAVE_TOKEN=true
+REPLACE_DATABASE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -47,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --dump)            DUMP_FILE="$2"; shift 2 ;;
     --token)           GITHUB_TOKEN="$2"; shift 2 ;;
     --skip-db-restore) SKIP_DB_RESTORE=true; shift ;;
+    --replace-database) REPLACE_DATABASE=true; shift ;;
     --no-save-token)   SAVE_TOKEN=false; shift ;;
     -h|--help)
       cat <<EOF
@@ -57,6 +59,7 @@ Usage: bash deploy/install.sh --mode containers [options]
   --dump <file>
   --token <pat>
   --skip-db-restore
+  --replace-database
   --no-save-token
 EOF
       exit 0
@@ -67,6 +70,7 @@ done
 
 [ "$(id -u)" -ne 0 ] || fail "Do not run as root. Run as your normal user (it will call sudo when needed)."
 command -v sudo >/dev/null 2>&1 || fail "sudo is required but not installed"
+[ "$SKIP_DB_RESTORE" != true ] || [ "$REPLACE_DATABASE" != true ] || fail "--skip-db-restore cannot be combined with --replace-database"
 
 APP_NAME="hcl-learning-hub"
 INSTALL_DIR="$PARENT_DIR"
@@ -464,6 +468,9 @@ ok "PostgreSQL container is ready"
 banner "Step 7/9: Database restore"
 DUMP_FILE="$(resolve_install_dump)"
 info "Install restore source: $DUMP_FILE"
+if [ "$REPLACE_DATABASE" = true ] && [ ! -f "$DUMP_FILE" ]; then
+  fail "--replace-database requires a valid dump file; none was found at $DUMP_FILE"
+fi
 RESTORE_STATUS="skipped"
 RESTORE_LOG=""
 BOOTSTRAP_ADMIN_MESSAGE="Configured bootstrap admin secret: admin@local / ${ADMIN_PASSWORD}"
@@ -472,6 +479,9 @@ if [ "$SKIP_DB_RESTORE" = true ]; then
   if [ "$EXISTING_DB_STATE" = true ]; then
     BOOTSTRAP_ADMIN_MESSAGE="Existing database detected — admin@local keeps its current database password"
   fi
+elif [ "$EXISTING_DB_STATE" = true ] && [ "$REPLACE_DATABASE" != true ]; then
+  warn "Existing database detected — skipping full-database restore to preserve environment users and learning activity"
+  BOOTSTRAP_ADMIN_MESSAGE="Existing database preserved — admin@local keeps its current database password"
 elif [ -f "$DUMP_FILE" ]; then
   info "Restoring dump with PostgreSQL client image ${POSTGRES_RESTORE_IMAGE} ..."
   MAGIC="$(head -c 5 "$DUMP_FILE" | tr -d '\0' || true)"

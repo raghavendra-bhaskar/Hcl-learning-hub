@@ -20,6 +20,7 @@ import { prisma } from './lib/prisma.js';
 import { PLATFORM_LEARNING_PATHS } from './seed/platformLearningPaths.js';
 import { getPlatformCourseQuests } from './seed/platformCourseQuests.js';
 import { withDefaultQuestVideo } from './lib/questResourceDefaults.js';
+import { ensureLocalAdmin } from './lib/localAdmin.js';
 import { PROCESS_APPLICATIONS } from './seed/processApplications.js';
 
 const PROCESS_DOCUMENTS = JSON.parse(readFileSync(new URL('./seed/processDocuments.json', import.meta.url), 'utf8'));
@@ -49,41 +50,6 @@ const SEED_COURSE_SELECT = {
   helpSpaceName: true,
   helpSpaceHint: true,
 };
-
-async function ensureLocalAdmin() {
-  if (!env.enableLocalAdmin) return;
-  const email = env.localAdminUser.trim().toLowerCase() || 'admin@local';
-  const existingUser = await prisma.user.findUnique({ where: { email } });
-  if (existingUser?.isLocalUser && existingUser.passwordHash) {
-    await prisma.user.update({
-      where: { email },
-      data: {
-        name: 'Administrator',
-        role: 'ADMIN',
-        isLocalUser: true,
-      },
-    });
-    return;
-  }
-
-  const passwordHash = await bcrypt.hash(env.localAdminPass, 12);
-  await prisma.user.upsert({
-    where: { email },
-    update: {
-      name: 'Administrator',
-      role: 'ADMIN',
-      isLocalUser: true,
-      passwordHash,
-    },
-    create: {
-      email,
-      name: 'Administrator',
-      role: 'ADMIN',
-      isLocalUser: true,
-      passwordHash,
-    },
-  });
-}
 
 async function seedPlatformCourses() {
   try {
@@ -257,7 +223,14 @@ const server = app.listen(env.port, () => {
   console.log(`[server] listening on http://localhost:${env.port}`);
   console.log(`[server] frontend origin: ${env.frontendOrigin}`);
   console.log(`[server] local admin: ${env.enableLocalAdmin ? 'ENABLED' : 'disabled'}`);
-  ensureLocalAdmin().catch((error) => console.error('[seed] ensureLocalAdmin error:', error));
+  ensureLocalAdmin(env.enableLocalAdmin, env.localAdminUser, env.localAdminPass, {
+    findUser: async (email) => prisma.user.findUnique({ where: { email }, select: { id: true } }),
+    createUser: async (data) => prisma.user.create({ data }),
+    hashPassword: (password) => bcrypt.hash(password, 12),
+  }).then((result) => {
+    if (result === 'created') console.log('[seed] created local admin account');
+    if (result === 'existing') console.log('[seed] existing local admin account left unchanged');
+  }).catch((error) => console.error('[seed] ensureLocalAdmin error:', error));
   seedPlatformCourses();
   seedProcessApplications();
   seedProcessDocuments();

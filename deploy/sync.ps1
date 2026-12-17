@@ -4,6 +4,7 @@ param(
   [switch]$NoRestart,
   [switch]$BackupOnly,
   [switch]$CodeOnly,
+  [switch]$ReplaceDatabase,
   [switch]$NoBackup
 )
 
@@ -56,6 +57,10 @@ $backupFile = Join-Path $backupDir "hcl-hub-$timestamp.dump"
 $latestBackupFile = Join-Path $backupDir 'latest.dump'
 
 if ($CodeOnly -and ($BackupOnly -or $Restore)) { Fail-Step '--code-only cannot be combined with --backup-only or --restore' }
+if ($Restore -and -not $ReplaceDatabase) {
+  Fail-Step 'Full database restore replaces this environment''s users and activity. Use the course-only restore documented in README.md, or explicitly add -ReplaceDatabase.'
+}
+if ($ReplaceDatabase -and -not $Restore) { Fail-Step '-ReplaceDatabase requires -Restore <dump>' }
 if ($BackupOnly -and $NoBackup) { Fail-Step '--backup-only cannot be combined with --no-backup' }
 if (-not (Test-Path -LiteralPath $installDir)) { Fail-Step "Install directory not found: $installDir" }
 Assert-Command -CommandName 'git' -Hint 'Install Git for Windows.'
@@ -125,7 +130,7 @@ try {
   } elseif ($Restore) {
     $restoreFile = Resolve-RestoreFile -Requested $Restore -InstallDir $installDir
     if (-not $restoreFile) { Fail-Step "Restore file not found: $Restore" }
-    Write-Info "Restoring $restoreFile (this overwrites current data)..."
+    Write-Info "Replacing this environment's database from $restoreFile..."
     $magicBytes = Get-Content -LiteralPath $restoreFile -AsByteStream -TotalCount 5
     $magic = -join ($magicBytes | ForEach-Object { [char]$_ })
     if ($magic -eq 'PGDMP') {

@@ -348,6 +348,11 @@ banner "Step 6/10: Apply Kubernetes resources"
 "$KUBECTL" apply -f k8s/0-namespace.yaml
 ok "Namespace: $K8S_NS"
 
+EXISTING_DB_STATE=false
+if "$KUBECTL" get pvc postgres-pvc -n "$K8S_NS" >/dev/null 2>&1; then
+  EXISTING_DB_STATE=true
+fi
+
 if [ "$RESET_DATA" = true ]; then
   # A fresh reinstall must remove the PVC-backed PostgreSQL cluster before the
   # manifests are re-applied, otherwise PostgreSQL keeps the old data directory
@@ -549,6 +554,9 @@ if [ "$SKIP_DB_RESTORE" = true ]; then
   if [ "$RESET_DATA" != true ]; then
     BOOTSTRAP_ADMIN_MESSAGE="Existing Kubernetes database/secret state preserved — admin@local keeps its current database password"
   fi
+elif [ "$EXISTING_DB_STATE" = true ] && [ "$RESET_DATA" != true ]; then
+  warn "Existing Kubernetes database detected — skipping full-database restore to preserve environment users and learning activity"
+  BOOTSTRAP_ADMIN_MESSAGE="Existing Kubernetes database preserved — admin@local keeps its current database password"
 elif [ -z "$PG_POD" ]; then
   warn "Cannot resolve postgres pod name — skipping restore"
   if [ "$RESET_DATA" != true ]; then

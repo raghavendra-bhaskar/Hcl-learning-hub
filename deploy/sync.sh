@@ -16,7 +16,8 @@
 #   bash deploy/sync.sh
 #   bash deploy/sync.sh --code-only       # pull code, refresh deps, regenerate Prisma, restart
 #   bash deploy/sync.sh --offline         # use manually copied working-tree files; skip Git
-#   bash deploy/sync.sh --restore backups/hcl-hub-20260928-120000.dump
+#   bash deploy/sync.sh --restore backups/course.dump --replace-database
+#     Full database replacement (users and activity are overwritten)
 #   bash deploy/sync.sh --version 1.0.1   # tag this sync with a product version label
 #   bash deploy/sync.sh --no-restart      # leave the Hub stopped
 #   bash deploy/sync.sh --backup-only     # just take a dump and exit
@@ -475,6 +476,7 @@ NODE
 }
 
 RESTORE_FILE=""
+REPLACE_DATABASE=false
 NO_RESTART=false
 BACKUP_ONLY=false
 CODE_ONLY=false
@@ -494,19 +496,26 @@ trap 'finalize_sync_exit "$?"' EXIT
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --restore)     RESTORE_FILE="$2"; shift 2 ;;
+    --replace-database) REPLACE_DATABASE=true; shift ;;
     --version)     VERSION_LABEL="$2"; shift 2 ;;
     --no-restart)  NO_RESTART=true; shift ;;
     --backup-only) BACKUP_ONLY=true; shift ;;
     --code-only)   CODE_ONLY=true; shift ;;
     --offline)     OFFLINE_MODE=true; shift ;;
     --no-backup)   NO_BACKUP=true; shift ;;
-    -h|--help)     sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help)     sed -n '2,24p' "$0"; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
   esac
 done
 
 if [ "$CODE_ONLY" = true ] && { [ "$BACKUP_ONLY" = true ] || [ -n "$RESTORE_FILE" ]; }; then
   fail "--code-only cannot be combined with --backup-only or --restore"
+fi
+if [ -n "$RESTORE_FILE" ] && [ "$REPLACE_DATABASE" != true ]; then
+  fail "Full database restore replaces this environment's users and activity. Use the course-only restore documented in README.md, or explicitly add --replace-database."
+fi
+if [ "$REPLACE_DATABASE" = true ] && [ -z "$RESTORE_FILE" ]; then
+  fail "--replace-database requires --restore <dump>"
 fi
 if [ "$BACKUP_ONLY" = true ] && [ "$NO_BACKUP" = true ]; then
   fail "--backup-only cannot be combined with --no-backup"
